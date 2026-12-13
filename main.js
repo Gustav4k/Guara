@@ -6,9 +6,10 @@ const { pathToFileURL } = require('node:url')
 const { ElectronBlocker } = require('@ghostery/adblocker-electron')
 const { autoUpdater } = require('electron-updater')
 const { getDomain } = require('tldts')
-const { cleanUrl, toHttps, fromInput, trimReferrer } = require('./privacy')
+const { cleanUrl, toHttps, fromInput, trimReferrer, storeId } = require('./privacy')
 const { load, SEARCH } = require('./settings')
 const { createPopups } = require('./popups')
+const { createExtensions } = require('./extensions')
 
 const BAR = 113
 const HOME = pathToFileURL(path.join(__dirname, 'home.html')).href
@@ -38,7 +39,7 @@ app.commandLine.appendSwitch('disable-features', 'Prerender2') // sem carregar p
 if (settings.englishSites) app.commandLine.appendSwitch('lang', 'en-US')
 app.userAgentFallback = app.userAgentFallback.replace(/ (Electron|guara|Guará)\/\S+/gi, '')
 
-let win, ui, ses, privateSes, blocker, popups
+let win, ui, ses, privateSes, blocker, popups, extensions
 let history = [] // {url, title}, mais recente primeiro; nada de guia privada
 let favorites = []
 const downloads = []
@@ -82,6 +83,8 @@ function send() {
     forward: wc?.navigationHistory.canGoForward() ?? false,
     blocked: t?.blocked ?? 0,
     shield: !allowed.has(hostOf(url)),
+    store: !!storeId(url),
+    installing: !!extensions?.installing,
     adblock: !!blocker
   })
 }
@@ -139,6 +142,7 @@ function layout() {
   ui.setBounds({ x: 0, y: 0, width: win.getContentBounds().width, height: BAR })
   active?.view?.setBounds(pageBounds())
   popups?.layout()
+  extensions?.closePopup()
 }
 
 // move a camada da página sem redimensionar (não refaz o layout do site); respeita "reduzir movimento" do Windows
@@ -160,7 +164,10 @@ function select(t) {
   if (!t) return
   const previous = active
   const changed = t !== previous
-  if (changed) popups?.close()
+  if (changed) {
+    popups?.close()
+    extensions?.closePopup()
+  }
   if (!t.view) wake(t)
   // trocar ou fechar a guia em tela cheia não pode deixar a barra escondida
   if (fullscreen && t !== active) { fullscreen = false; win.setFullScreen(false) }
@@ -580,6 +587,7 @@ function mainMenu() {
     },
     { label: 'Apagar dados de navegação…', icon: 'trash', click: () => clearData() },
     { label: 'Limpar dados ao sair…', icon: 'exit', click: () => clearData('exit') },
+    extensions.menuItem(),
     { type: 'separator' },
     { type: 'zoom', value: zoomNow(), minus: () => zoom(-0.5), plus: () => zoom(0.5), full: () => win.setFullScreen(!win.isFullScreen()) },
     { type: 'separator' },
@@ -640,6 +648,7 @@ function mainMenu() {
     },
     { label: 'Ferramentas do desenvolvedor', icon: 'code', accelerator: 'F12', click: () => wc.toggleDevTools() },
     { type: 'separator' },
+    { label: 'Procurar atualizações', icon: 'reload', click: checkNow },
     { label: 'Sair', icon: 'exit', click: () => app.quit() },
     { type: 'note', label: 'Guará ' + app.getVersion() }
   ], { x: win.getContentBounds().width - 8, y: BAR - 4, right: true })
@@ -670,6 +679,7 @@ const actions = {
     send()
   },
   clear: () => clearData(),
+  install: () => extensions.install(active.url, titleOf(active).replace(/ [-–] Chrome Web Store$/, '')),
   ready: send
 }
 
@@ -816,11 +826,11 @@ async function loadBlocker() {
 }
 
 // Versão nova no GitHub: baixa em segundo plano, instala por cima e mantém os dados
+let announced = '' // cada versão é avisada uma vez só
 function checkUpdates() {
   if (!app.isPackaged) return
   autoUpdater.autoInstallOnAppQuit = !HIDDEN
   autoUpdater.on('error', (err) => console.error('atualização:', err.message)) // sem rede: tenta depois
-  let announced = '' // cada versão é avisada uma vez só
   autoUpdater.on('update-downloaded', async ({ version }) => {
     if (version === announced) return
     announced = version
@@ -836,6 +846,21 @@ function checkUpdates() {
   const check = () => autoUpdater.checkForUpdates().catch(() => {})
   check()
   setInterval(check, 60e3) // uma versão nova aparece em até 1 minuto
+}
+
+// pelo menu: responde sempre, mesmo quando não há nada novo
+async function checkNow() {
+  const say = (message, detail) => popups.confirm({ message, detail, buttons: ['OK'] })
+  const version = 'Você usa a versão ' + app.getVersion() + '.'
+  if (!app.isPackaged) return say('Só o Guará instalado se atualiza.', version)
+  try {
+    announced = '' // quem escolheu "Depois" vê o aviso de novo
+    const result = await autoUpdater.checkForUpdates()
+    if (!result?.isUpdateAvailable) return say('O Guará está atualizado.', version)
+    say('Baixando a versão ' + result.updateInfo.version + '…', 'Você recebe um aviso quando ela estiver pronta.')
+  } catch {
+    say('Não foi possível procurar atualizações.', 'Confira a internet e tente de novo. ' + version)
+  }
 }
 
 const argUrl = (argv) => argv.slice(1).find((a) => /^https?:\/\//.test(a))
@@ -883,6 +908,8 @@ else {
     setupSession(ses)
     setupSession(privateSes)
     await applyProxy().catch((err) => console.error('proxy:', err.message))
+    extensions = createExtensions({ ses, getWin: () => win, getPopups: () => popups, openTab: (url) => newTab(url), top: () => BAR, testing: HIDDEN, changed: send })
+    await extensions.ready
 
     win = new BaseWindow({ show: !HIDDEN, titleBarStyle: 'hidden', titleBarOverlay: { color: '#19130f', symbolColor: '#f6eee6', height: 54 }, width: 1360, height: 800, icon: path.join(__dirname, 'assets', 'icon.ico'), minWidth: 500, minHeight: 300, title: 'Guará', backgroundColor: '#19130f' })
     ui = new WebContentsView({ webPreferences: { preload: path.join(__dirname, 'preload.js') } })

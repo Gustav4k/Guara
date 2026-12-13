@@ -1,0 +1,136 @@
+// Extensões: instalação pela Chrome Web Store, popup e remoção.
+// shortcut: o Electron só tem parte das APIs de extensão (sem ícone na barra nem menu de contexto);
+// para mais, ver electron-chrome-extensions (conferir a licença).
+const { app, WebContentsView } = require('electron')
+const fs = require('node:fs')
+const path = require('node:path')
+const { storeId } = require('./privacy')
+const { installChromeWebStore, uninstallExtension, downloadExtension } = require('electron-chrome-web-store')
+
+const STORE = 'https://chromewebstore.google.com/category/extensions'
+
+// testing: nos testes vale também uma extensão solta na pasta, sem baixar nada
+function createExtensions({ ses, getWin, getPopups, openTab, top, testing, changed }) {
+  let popup = null
+  let installing = false
+  const folder = path.join(app.getPath('userData'), 'Extensions')
+
+  // nada é instalado sem a pessoa ver o que a extensão pode acessar
+  async function beforeInstall({ localizedName, manifest }) {
+    const hosts = [...(manifest.host_permissions ?? []), ...(manifest.content_scripts ?? []).flatMap((c) => c.matches ?? [])]
+    const access = [...new Set([...(manifest.permissions ?? []), ...hosts])]
+    const popups = getPopups()
+    if (!popups) return { action: 'deny' }
+    const choice = await popups.confirm({
+      message: 'Instalar a extensão "' + localizedName + '"?',
+      detail: (access.length ? 'Ela pede: ' + access.join(', ') + '. ' : '') + 'Extensões podem ler o que você vê nos sites; instale só as que você conhece.',
+      buttons: ['Cancelar', 'Instalar']
+    })
+    return { action: choice === 1 ? 'allow' : 'deny' }
+  }
+
+  ses.registerPreloadScript({ type: 'service-worker', filePath: path.join(__dirname, 'ext-preload.js') })
+  const ready = installChromeWebStore({ session: ses, beforeInstall, allowUnpackedExtensions: testing })
+    .catch((err) => console.error('extensões:', err.message))
+
+  const tell = (message, detail) => getPopups().confirm({ message, detail, buttons: ['OK'] })
+
+  // o botão da própria loja fica travado fora do Chrome: baixa, mostra as permissões e só então ativa
+  async function install(url, name) {
+    const id = storeId(url)
+    if (!id || installing) return
+    if (ses.extensions.getExtension(id)) return tell('"' + name + '" já está instalada.', 'Ela fica no menu, em Extensões.')
+    installing = true
+    changed() // o botão mostra que está baixando
+    try {
+      const dir = await downloadExtension(id, folder)
+      const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'))
+      if ((await beforeInstall({ localizedName: name, manifest })).action !== 'allow') {
+        return fs.rmSync(path.join(folder, id), { recursive: true, force: true })
+      }
+      await ses.extensions.loadExtension(dir)
+      await tell('"' + name + '" foi instalada.', 'Ela fica no menu, em Extensões. Nem todas funcionam por completo no Guará.')
+    } catch (err) {
+      console.error('extensões:', err.message)
+      fs.rmSync(path.join(folder, id), { recursive: true, force: true })
+      await tell('Não foi possível instalar a extensão.', err.message)
+    } finally {
+      installing = false
+      changed()
+    }
+  }
+
+  function closePopup() {
+    if (!popup) return
+    const view = popup
+    popup = null
+    getWin()?.contentView.removeChildView(view)
+    if (view.webContents && !view.webContents.isDestroyed()) view.webContents.close()
+  }
+
+  // a janelinha da extensão abre no canto, como no Chrome, e fecha ao clicar fora
+  function openPopup(ext, file) {
+    closePopup()
+    const win = getWin()
+    const view = new WebContentsView({ webPreferences: { session: ses, enablePreferredSizeMode: true } })
+    popup = view
+    const place = (w, h) => {
+      const max = win.getContentBounds()
+      const width = Math.min(Math.max(w, 280), 640, max.width - 16)
+      view.setBounds({ x: max.width - width - 8, y: top() - 4, width, height: Math.min(Math.max(h, 120), 600, max.height - top()) })
+    }
+    place(380, 480)
+    view.setBorderRadius(12)
+    win.contentView.addChildView(view)
+    const wc = view.webContents
+    wc.on('preferred-size-changed', (_e, size) => popup === view && place(size.width, size.height))
+    wc.on('blur', () => popup === view && closePopup())
+    wc.once('destroyed', () => popup === view && closePopup())
+    wc.on('before-input-event', (_e, input) => input.key === 'Escape' && closePopup())
+    wc.setWindowOpenHandler(({ url }) => {
+      openTab(url)
+      return { action: 'deny' }
+    })
+    wc.loadURL(ext.url + file.replace(/^\//, '')).catch(() => {})
+    wc.focus()
+  }
+
+  async function remove(ext) {
+    const choice = await getPopups().confirm({ message: 'Remover "' + ext.name + '"?', detail: 'Os dados guardados pela extensão também são apagados.', buttons: ['Cancelar', 'Remover'] })
+    if (choice !== 1) return
+    closePopup()
+    await uninstallExtension(ext.id, { session: ses }).catch((err) => console.error('extensões:', err.message))
+    ses.extensions.removeExtension(ext.id)
+  }
+
+  function menuItem() {
+    const list = ses.extensions.getAllExtensions()
+    return {
+      label: 'Extensões',
+      icon: 'puzzle',
+      submenu: [
+        { label: 'Abrir a Chrome Web Store', icon: 'plus', click: () => openTab(STORE) },
+        { type: 'separator' },
+        ...(list.length
+          ? list.map((ext) => {
+              const popupFile = (ext.manifest.action ?? ext.manifest.browser_action)?.default_popup
+              const optionsFile = ext.manifest.options_ui?.page ?? ext.manifest.options_page
+              return {
+                label: ext.name,
+                icon: 'puzzle',
+                submenu: [
+                  { label: 'Abrir', icon: 'puzzle', enabled: !!popupFile, click: () => openPopup(ext, popupFile) },
+                  { label: 'Opções', icon: 'gear', enabled: !!optionsFile, click: () => openTab(ext.url + optionsFile.replace(/^\//, '')) },
+                  { label: 'Remover…', icon: 'trash', click: () => remove(ext) }
+                ]
+              }
+            })
+          : [{ type: 'note', label: 'Nenhuma extensão instalada.' }])
+      ]
+    }
+  }
+
+  return { ready, menuItem, closePopup, install, get installing() { return installing } }
+}
+
+module.exports = { createExtensions }

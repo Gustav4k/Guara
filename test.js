@@ -2,7 +2,7 @@ const assert = require('node:assert')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { cleanUrl, toHttps, fromInput, trimReferrer } = require('./privacy')
+const { cleanUrl, toHttps, fromInput, trimReferrer, storeId } = require('./privacy')
 const settings = require('./settings')
 
 assert.equal(cleanUrl('https://a.com/p?utm_source=x&id=1&fbclid=y'), 'https://a.com/p?id=1')
@@ -20,6 +20,13 @@ assert.equal(fromInput('a b', 'https://search.brave.com/search'), 'https://searc
 assert.equal(trimReferrer('https://a.com/x?y=1', 'https://b.com/'), 'https://a.com/')
 assert.equal(trimReferrer('https://a.com/x', 'https://a.com/z'), null)
 assert.equal(trimReferrer('lixo', 'https://a.com/'), null)
+
+const id = 'eimadpbcbfnmbkopoojfekhnkhdbieeh'
+assert.equal(storeId('https://chromewebstore.google.com/detail/dark-reader/' + id), id)
+assert.equal(storeId('https://chromewebstore.google.com/detail/' + id + '?hl=pt'), id)
+assert.equal(storeId('https://evil.com/detail/x/' + id), null)
+assert.equal(storeId('https://chromewebstore.google.com.evil.com/detail/' + id), null)
+assert.equal(storeId('https://chromewebstore.google.com/category/extensions'), null)
 
 // configurações: arquivo estragado ou com tipos errados não derruba o navegador
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guara-'))

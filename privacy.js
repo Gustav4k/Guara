@@ -43,4 +43,7 @@ function trimReferrer(referrer, url) {
   } catch { return null }
 }
 
-module.exports = { cleanUrl, toHttps, fromInput, trimReferrer }
+// id da extensão quando o endereço é a página dela na loja oficial; senão null
+const storeId = (url) => /^https:\/\/chromewebstore\.google\.com\/detail\/(?:[^/?#]+\/)?([a-p]{32})(?:[/?#]|$)/.exec(url)?.[1] ?? null
+
+module.exports = { cleanUrl, toHttps, fromInput, trimReferrer, storeId }

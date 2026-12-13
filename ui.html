@@ -54,6 +54,8 @@
   input:focus-visible { outline: none; } /* o destaque é a borda arredondada de fora */
   #shield { width: auto; min-width: 68px; height: 33px; gap: 7px; padding: 0 14px; border-radius: 17px; background: var(--accent); color: #fff; font-weight: 600; font-size: 14px; }
   #shield:hover { background: #ff8c4a; }
+  #install { width: auto; height: 33px; padding: 0 14px; border: 1px solid var(--accent); border-radius: 17px; color: var(--accent); font-weight: 600; white-space: nowrap; }
+  #install[hidden] { display: none; }
   #shield.off { background: none; border: 1px solid var(--line); color: var(--muted); }
   #shield svg { width: 17px; height: 17px; }
 </style>
@@ -69,6 +71,7 @@
     <span id="lock"></span>
     <input id="url" aria-label="Endereço ou busca" placeholder="Pesquise ou digite um endereço" spellcheck="false">
   </label>
+  <button type="button" data-do="install" id="install" title="Instalar esta extensão" hidden>Adicionar ao Guará</button>
   <button type="button" data-do="shield" id="shield"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.500 7-10V6z"/></svg><span id="count">0</span></button>
   <button type="button" data-do="menu" title="Proteções e mais" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
   <button type="button" data-do="clear" title="Apagar dados de navegação" aria-label="Apagar dados de navegação"><svg viewBox="0 0 24 24"><path d="m20 4-7 7m-3-1 4 4m-4-4c-1 2-3 3-6 3 1 4 4 7 8 8 1-2 2-5 2-7M7 16l2-2m1 5 1.500-3"/></svg></button>
@@ -196,6 +199,9 @@
     $('lock').parentElement.classList.toggle('insecure', insecure)
     $('lock').title = insecure ? 'Conexão não segura (sem HTTPS)' : ''
 
+    $('install').hidden = !s.store
+    $('install').disabled = s.installing
+    $('install').textContent = s.installing ? 'Baixando…' : 'Adicionar ao Guará'
     const sh = $('shield')
     $('count').textContent = !s.adblock ? '!' : s.shield ? s.blocked : 'off'
     sh.classList.toggle('off', !s.shield || !s.adblock)
