@@ -1,0 +1,45 @@
+/* DuckDuckGo com a cara do Guará. LOGO é trocado por main.js pela imagem do lobo. */
+:root, html, html.theme-light, html.theme-dark, html.dark-bg {
+  --theme-col-bg-page: #19130f !important;
+  --theme-col-bg-page-transparent: #19130f00 !important;
+  --theme-col-bg-header: #221b17 !important;
+  --theme-col-bg-header-transparent: #221b1700 !important;
+  --theme-col-header-divider: #3b312b !important;
+  --theme-col-metabar-bg: #19130f !important;
+  --theme-col-bg-search: #251d18 !important;
+  --theme-col-txt-search-input: #f6eee6 !important;
+  --theme-col-bg-ui: #251d18 !important;
+  --theme-col-bg-card: #221b17 !important;
+  --theme-col-bg-card-header: #251d18 !important;
+  --theme-col-border-ui: #443a34 !important;
+  --theme-col-separator: #3b312b !important;
+  --theme-col-bg-result-item-divider: #3b312b !important;
+  --theme-col-txt-title: #ff9a5c !important;
+  --theme-col-txt-title-visited: #d9a3c7 !important;
+  --theme-col-txt-snippet: #d8cec6 !important;
+  --theme-col-txt-url: #a2978e !important;
+  --theme-col-txt-url-domain: #c9b9ac !important;
+  --theme-col-txt-url-path: #a2978e !important;
+  --theme-col-bg-button-primary: #ff7a2f !important;
+  --theme-col-bg-button-primary-hover: #ff8c4a !important;
+  --theme-bg-home: #19130f !important;
+  --theme-bg-home-canvas: #19130f !important;
+  --theme-text-home: #f6eee6 !important;
+}
+html, body { background-color: #19130f !important; }
+
+/* barra de busca arredondada, como na página inicial do Guará */
+#search_form, #searchbox_homepage form, [data-testid="searchbox-container"] { border-radius: 26px !important; }
+
+/* logo nos resultados: o lobo no lugar do pato */
+[data-testid="header-logo"] { background: url("LOGO") left center / contain no-repeat !important; width: 44px !important; margin-left: 24px !important; }
+[data-testid="header-logo"] > * { visibility: hidden !important; }
+
+/* logo na página inicial do DuckDuckGo */
+[class*="logoSection"] [class*="desktop-logo"] > * { display: none !important; }
+[class*="logoSection"] a[class*="desktop-logo"] { display: flex !important; align-items: center; gap: 10px; text-decoration: none !important; }
+[class*="logoSection"] a[class*="desktop-logo"]::before { content: ""; width: 44px; height: 48px; background: url("LOGO") center / contain no-repeat; }
+[class*="logoSection"] a[class*="desktop-logo"]::after { content: "guará"; font: 700 34px "Segoe UI", sans-serif; letter-spacing: -1px; color: #f6eee6; }
+
+/* a página inicial deles é propaganda (com o pato): ficam só a marca e a busca */
+#home-below-the-fold, [class*="ctaSection"], [class*="pull-tab-scroll"], [class*="desktop-home-customizer"] { display: none !important; }

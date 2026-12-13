@@ -4,6 +4,12 @@ Navegador para Windows com bloqueador de anúncios e rastreadores, baseado em El
 
 Baixe o instalador em [Releases](https://github.com/Gustav4k/Guara/releases/latest). Depois de instalado, ele se atualiza sozinho.
 
+## O que ele faz
+
+Bloqueio de anúncios e banners de cookies, HTTPS, cookies de terceiros bloqueados, guia privada, guias fixadas, ocultar elementos, filtros próprios, suspensão de guias paradas e proxy. O botão de menu liga e desliga cada proteção.
+
+## Desenvolvimento
+
 ```
 npm install
 npm start

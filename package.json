@@ -1,6 +1,6 @@
 {
   "name": "guara",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Guará: navegador com privacidade e bloqueador de anúncios",
   "main": "main.js",
   "scripts": {
@@ -31,7 +31,10 @@
     "files": [
       "main.js",
       "preload.js",
+      "page-preload.js",
       "privacy.js",
+      "settings.js",
+      "ddg.css",
       "ui.html",
       "home.html",
       "assets/**"

@@ -1,46 +1,69 @@
-const { app, BaseWindow, WebContentsView, Menu, ipcMain, session, dialog, clipboard, net } = require('electron')
+const { app, BaseWindow, WebContentsView, Menu, ipcMain, session, dialog, clipboard, net, shell } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
+const crypto = require('node:crypto')
 const { pathToFileURL } = require('node:url')
 const { ElectronBlocker } = require('@ghostery/adblocker-electron')
 const { autoUpdater } = require('electron-updater')
-const { cleanUrl, toHttps, fromInput } = require('./privacy')
+const { getDomain } = require('tldts')
+const { cleanUrl, toHttps, fromInput, trimReferrer } = require('./privacy')
+const { load, SEARCH } = require('./settings')
 
 const BAR = 113
 const HOME = pathToFileURL(path.join(__dirname, 'home.html')).href
+const HIDDEN = !!process.env.GUARA_HIDDEN // testes: sem janela nem diálogos
+// O Google recusa login em apps Electron; só nesse host o Guará se apresenta como Firefox
+const GOOGLE_LOGIN = 'accounts.google.com'
+const FIREFOX_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0'
+const TOR = 'socks5://127.0.0.1:9050'
+
+const DDG = 'duckduckgo.com'
+const DDG_CSS = fs.readFileSync(path.join(__dirname, 'ddg.css'), 'utf8')
+  .replaceAll('LOGO', 'data:image/png;base64,' + fs.readFileSync(path.join(__dirname, 'assets', 'logo.png'), 'base64'))
+// tema escuro e cores do próprio DuckDuckGo (os mesmos ajustes da tela de configurações dele)
+const DDG_THEME = { ae: 'd', 7: '19130f', 8: 'd8cec6', 9: 'ff9a5c', aa: 'd9a3c7', x: 'a2978e', j: '221b17' }
+
+const settings = load(app.getPath('userData'))
+const userFile = (name) => path.join(app.getPath('userData'), name)
 
 // Cookies de terceiros bloqueados pelo próprio Chromium (vale para header e document.cookie)
 app.commandLine.appendSwitch('test-third-party-cookie-phaseout')
+app.commandLine.appendSwitch('disable-features', 'Prerender2') // sem carregar páginas por antecipação
+if (settings.englishSites) app.commandLine.appendSwitch('lang', 'en-US')
 app.userAgentFallback = app.userAgentFallback.replace(/ (Electron|guara|Guará)\/\S+/gi, '')
 
-let win, ui, ses, blocker
+let win, ui, ses, privateSes, blocker
 let tabs = []
 let active = null
 let fullscreen = false
 let total = 0 // bloqueados desde a instalação
-const totalFile = () => path.join(app.getPath('userData'), 'total.json')
 let allowed = new Set() // sites com o escudo desligado
-const allowFile = () => path.join(app.getPath('userData'), 'allow.json')
-const upgraded = new Map() // url https -> url http original, para voltar se o site não tiver HTTPS
-const insecure = new Set() // hosts que só funcionam em http (nesta sessão)
+const upgraded = new Map() // url https -> url http original
+const insecure = new Set() // hosts liberados em http (nesta sessão)
+const seed = crypto.randomBytes(16).toString('hex') // muda a cada vez que o Guará abre
 
 const hostOf = (url) => { try { return new URL(url).hostname } catch { return '' } }
-const shieldOff = (wc) => !!wc && allowed.has(hostOf(wc.getURL()))
-const tabOf = (wc) => tabs.find((t) => t.view.webContents === wc)
+// na navegação principal vale o destino; nos recursos, o site que está aberto
+const siteOf = (d) => hostOf(d.resourceType === 'mainFrame' ? d.url : d.webContents?.getURL() || d.url)
+const tabOf = (wc) => tabs.find((t) => t.view && t.view.webContents === wc)
+const titleOf = (t) => (t.view ? t.view.webContents.getTitle() : t.title) || 'Nova guia'
 
-// a página inicial não tem preload: o número é escrito nela por aqui
-function showTotal(wc) {
+// a página inicial não tem preload: o número e o buscador são escritos nela por aqui
+function showHome(wc) {
   if (!wc.getURL().startsWith(HOME)) return
-  wc.executeJavaScript(`document.getElementById('total').textContent = '${total.toLocaleString('pt-BR')}'`).catch(() => {})
+  wc.executeJavaScript(
+    `document.getElementById('total').textContent = ${JSON.stringify(total.toLocaleString('pt-BR'))};
+     document.querySelector('form').action = ${JSON.stringify(SEARCH[settings.search].url)}`
+  ).catch(() => {})
 }
 
 function send() {
   if (!win || ui.webContents.isDestroyed()) return
   const t = active
-  const wc = t?.view.webContents
+  const wc = t?.view?.webContents
   const url = t?.url ?? ''
   ui.webContents.send('state', {
-    tabs: tabs.map((x) => ({ id: x.id, title: x.view.webContents.getTitle() || 'Nova guia' })),
+    tabs: tabs.map((x) => ({ id: x.id, title: titleOf(x), pinned: x.pinned, private: x.private })),
     active: t?.id,
     url: url.startsWith(HOME) ? '' : url,
     loading: wc?.isLoading() ?? false,
@@ -52,38 +75,44 @@ function send() {
   })
 }
 
+function savePinned() {
+  settings.pinned = tabs.filter((t) => t.pinned && /^https?:/.test(t.url)).map((t) => t.url)
+  settings.save()
+}
+
 function layout() {
   const { width, height } = win.getContentBounds()
   ui.setBounds({ x: 0, y: 0, width, height: BAR })
   const top = fullscreen ? 0 : BAR
-  active?.view.setBounds({ x: 0, y: top, width, height: height - top })
+  active?.view?.setBounds({ x: 0, y: top, width, height: height - top })
 }
 
 function select(t) {
   if (!t) return
-  showTotal(t.view.webContents)
+  if (!t.view) wake(t)
   // trocar ou fechar a guia em tela cheia não pode deixar a barra escondida
   if (fullscreen && t !== active) { fullscreen = false; win.setFullScreen(false) }
+  if (active) active.seen = Date.now()
   active = t
-  for (const x of tabs) x.view.setVisible(x === t)
+  for (const x of tabs) x.view?.setVisible(x === t)
+  showHome(t.view.webContents)
   layout()
   send()
 }
 
-let nextId = 1
-function newTab(url = HOME) {
-  const view = new WebContentsView({ webPreferences: { session: ses } })
-  view.setBackgroundColor(url === HOME ? '#19130f' : '#ffffff')
-  const t = { id: nextId++, view, url, blocked: 0 }
+function createView(t) {
+  const view = new WebContentsView({ webPreferences: { session: t.private ? privateSes : ses, webgl: !settings.blockWebgl } })
+  view.setBackgroundColor(t.url === HOME ? '#19130f' : '#ffffff')
+  t.view = view
   const wc = view.webContents
-  tabs.push(t)
   win.contentView.addChildView(view)
 
-  wc.setWebRTCIPHandlingPolicy('default_public_interface_only') // não vaza IP local/VPN
+  // com proxy, o WebRTC não pode sair por fora dele
+  wc.setWebRTCIPHandlingPolicy(settings.proxy ? 'disable_non_proxied_udp' : 'default_public_interface_only')
   wc.setWindowOpenHandler(({ url, disposition }) => {
     // popups de login precisam do window.opener, então ganham janela própria
-    if (disposition === 'new-window') return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true } }
-    if (/^https?:/.test(url)) newTab(url)
+    if (disposition === 'new-window') return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, webPreferences: { webgl: !settings.blockWebgl } } }
+    if (/^https?:/.test(url)) newTab(url, { private: t.private })
     return { action: 'deny' }
   })
   wc.on('did-start-navigation', (e) => {
@@ -92,55 +121,129 @@ function newTab(url = HOME) {
     t.url = e.url
     send()
   })
-  wc.on('did-navigate', (_e, u) => { t.url = u; upgraded.delete(u); send() })
-  wc.on('did-finish-load', () => showTotal(wc))
-  wc.on('did-navigate-in-page', (_e, u, isMain) => { if (isMain) { t.url = u; send() } })
+  const navigated = (u) => { t.url = u; upgraded.delete(u); if (t.pinned) savePinned(); send() }
+  wc.on('did-navigate', (_e, u) => {
+    navigated(u)
+    if (hostOf(u) === DDG) wc.insertCSS(DDG_CSS, { cssOrigin: 'user' }).catch(() => {})
+  })
+  wc.on('did-navigate-in-page', (_e, u, isMain) => { if (isMain) navigated(u) })
+  wc.on('dom-ready', () => hideElements(wc))
+  wc.on('did-finish-load', () => showHome(wc))
   wc.on('did-fail-load', (_e, code, _desc, u, isMain) => {
     const http = upgraded.get(u)
     if (!isMain || code === -3 || !http) return // -3 = cancelado
     upgraded.delete(u)
-    // shortcut: volta para http sozinho (como o modo padrão do Brave); erro de certificado continua bloqueado
-    if (code <= -200 && code > -300) return
-    insecure.add(hostOf(http))
-    wc.loadURL(http).catch(() => {})
+    if (code <= -200 && code > -300) return // erro de certificado continua bloqueado
+    fallbackHttp(wc, http)
   })
   for (const ev of ['page-title-updated', 'did-start-loading', 'did-stop-loading']) wc.on(ev, send)
   wc.on('enter-html-full-screen', () => { fullscreen = true; win.setFullScreen(true); layout() })
   wc.on('leave-html-full-screen', () => { fullscreen = false; win.setFullScreen(false); layout() })
-  wc.on('context-menu', (_e, p) => {
-    const items = []
-    if (/^https?:/.test(p.linkURL)) {
-      items.push({ label: 'Abrir link em nova guia', click: () => newTab(p.linkURL) })
-      items.push({ label: 'Copiar link sem rastreadores', click: () => clipboard.writeText(cleanUrl(p.linkURL)) })
-    }
-    if (p.selectionText) items.push({ label: 'Copiar', role: 'copy' })
-    if (p.isEditable) items.push({ label: 'Colar', role: 'paste' })
-    items.push({ label: 'Voltar', enabled: wc.navigationHistory.canGoBack(), click: () => wc.navigationHistory.goBack() })
-    items.push({ label: 'Recarregar', click: () => wc.reload() })
-    Menu.buildFromTemplate(items).popup()
-  })
+  wc.on('context-menu', (_e, p) => pageMenu(t, p))
+  t.onDestroyed = () => closeTab(t) // a própria página chamou window.close()
+  wc.once('destroyed', t.onDestroyed)
+  return wc
+}
 
-  wc.once('destroyed', () => closeTab(t)) // a própria página chamou window.close()
+async function fallbackHttp(wc, http) {
+  if (settings.httpsOnly) {
+    if (HIDDEN) return console.log('https-only:', http)
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'warning',
+      message: hostOf(http) + ' não oferece conexão segura (HTTPS).',
+      detail: 'Em HTTP, outras pessoas na rede podem ler e alterar o que você vê e digita.',
+      buttons: ['Voltar', 'Continuar em HTTP'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true
+    })
+    if (response !== 1) return
+  }
+  if (wc.isDestroyed()) return
+  insecure.add(hostOf(http))
+  wc.loadURL(http).catch(() => {})
+}
 
-  wc.loadURL(url).catch(() => {})
+let nextId = 1
+function addTab(url, opts = {}) {
+  const t = { id: nextId++, url, blocked: 0, pinned: false, private: false, seen: Date.now(), ...opts }
+  // fixadas ficam na frente
+  if (t.pinned) tabs.splice(tabs.filter((x) => x.pinned).length, 0, t)
+  else tabs.push(t)
+  return t
+}
+
+function newTab(url = HOME, opts = {}) {
+  const t = addTab(url, opts)
+  createView(t).loadURL(url).catch(() => {})
   select(t)
   if (url === HOME) focusAddress()
+}
+
+// Economia de memória: a guia parada perde o processo e volta com o mesmo histórico
+function discard(t) {
+  const wc = t.view.webContents
+  t.title = wc.getTitle()
+  t.saved = { entries: wc.navigationHistory.getAllEntries(), index: wc.navigationHistory.getActiveIndex() }
+  wc.off('destroyed', t.onDestroyed)
+  win.contentView.removeChildView(t.view)
+  t.view = null
+  wc.close()
+}
+
+function wake(t) {
+  const wc = createView(t)
+  const saved = t.saved
+  t.saved = null
+  const done = saved?.entries.length ? wc.navigationHistory.restore(saved) : wc.loadURL(t.url)
+  done.catch(() => {})
+}
+
+function discardIdle() {
+  if (!settings.memorySaver || !win) return
+  const limit = Date.now() - settings.discardMinutes * 60e3
+  for (const t of tabs) {
+    const wc = t.view?.webContents
+    if (!wc || t === active || t.private || t.seen > limit) continue
+    if (wc.isCurrentlyAudible() || wc.isLoading() || !/^https?:/.test(t.url)) continue
+    discard(t)
+  }
 }
 
 function closeTab(t = active) {
   const i = tabs.indexOf(t)
   if (i < 0 || !win) return
   tabs.splice(i, 1)
-  win.contentView.removeChildView(t.view)
-  t.view.webContents?.close()
+  if (t.view) {
+    win.contentView.removeChildView(t.view)
+    t.view.webContents?.close()
+  }
+  if (t.private && !tabs.some((x) => x.private)) wipe(privateSes) // fim da sessão privada
+  if (t.pinned) savePinned()
   if (!tabs.length) return win.close()
   if (t === active) select(tabs[Math.min(i, tabs.length - 1)])
   else send()
 }
 
+function togglePin(t) {
+  if (t.private) return
+  t.pinned = !t.pinned
+  tabs.splice(tabs.indexOf(t), 1)
+  tabs.splice(tabs.filter((x) => x.pinned).length, 0, t)
+  savePinned()
+  send()
+}
+
 function focusAddress() {
   ui.webContents.focus()
   ui.webContents.send('focus-address')
+}
+
+async function wipe(s) {
+  await s.clearStorageData()
+  await s.clearCache()
+  await s.clearAuthCache()
+  themeSearch(s)
 }
 
 async function clearData() {
@@ -153,19 +256,193 @@ async function clearData() {
     cancelId: 0
   })
   if (response !== 1) return
-  await ses.clearStorageData()
-  await ses.clearCache()
-  await ses.clearAuthCache()
-  for (const t of tabs) t.view.webContents.navigationHistory.clear()
+  await wipe(ses)
+  for (const t of tabs) {
+    t.view?.webContents.navigationHistory.clear()
+    t.saved = null
+  }
   send()
+}
+
+async function screenshot() {
+  const image = await active.view.webContents.capturePage()
+  const { filePath } = await dialog.showSaveDialog(win, {
+    defaultPath: path.join(app.getPath('pictures'), 'guara-' + Date.now() + '.png'),
+    filters: [{ name: 'Imagem PNG', extensions: ['png'] }]
+  })
+  if (filePath) fs.writeFileSync(filePath, image.toPNG())
+}
+
+/* ---------- ocultar elementos ---------- */
+
+// roda dentro da página: caminho curto até o elemento clicado
+function selectorAt(x, y) {
+  let el = document.elementFromPoint(x, y)
+  const parts = []
+  while (el && el !== document.body && el !== document.documentElement && parts.length < 5) {
+    if (el.id) {
+      parts.unshift('#' + CSS.escape(el.id))
+      break
+    }
+    let n = 1
+    for (let s = el.previousElementSibling; s; s = s.previousElementSibling) if (s.tagName === el.tagName) n++
+    parts.unshift(el.tagName.toLowerCase() + ':nth-of-type(' + n + ')')
+    el = el.parentElement
+  }
+  return parts.join(' > ')
+}
+
+function hideElements(wc) {
+  const list = settings.hidden[hostOf(wc.getURL())]
+  if (Array.isArray(list) && list.length) wc.insertCSS(list.map((s) => s + '{display:none!important}').join('\n'), { cssOrigin: 'user' })
+}
+
+async function hideAt(wc, x, y) {
+  const zoom = wc.getZoomFactor()
+  const selector = await wc.executeJavaScript(`(${selectorAt})(${Math.round(x / zoom)}, ${Math.round(y / zoom)})`)
+  if (!selector) return
+  const host = hostOf(wc.getURL())
+  settings.hidden[host] = [...(settings.hidden[host] ?? []), selector]
+  settings.save()
+  hideElements(wc)
+}
+
+function pageMenu(t, p) {
+  const wc = t.view.webContents
+  const items = []
+  if (/^https?:/.test(p.linkURL)) {
+    items.push({ label: 'Abrir link em nova guia', click: () => newTab(p.linkURL, { private: t.private }) })
+    items.push({ label: 'Abrir link em guia privada', click: () => newTab(p.linkURL, { private: true }) })
+    items.push({ label: 'Copiar link sem rastreadores', click: () => clipboard.writeText(cleanUrl(p.linkURL)) })
+  }
+  for (const word of p.dictionarySuggestions.slice(0, 5)) items.push({ label: word, click: () => wc.replaceMisspelling(word) })
+  if (p.selectionText) items.push({ label: 'Copiar', role: 'copy' })
+  if (p.isEditable) items.push({ label: 'Colar', role: 'paste' })
+  items.push({ label: 'Voltar', enabled: wc.navigationHistory.canGoBack(), click: () => wc.navigationHistory.goBack() })
+  items.push({ label: 'Recarregar', click: () => wc.reload() })
+  if (/^https?:/.test(t.url)) items.push({ label: 'Ocultar este elemento', click: () => hideAt(wc, p.x, p.y).catch(() => {}) })
+  Menu.buildFromTemplate(items).popup()
+}
+
+function tabMenu(t) {
+  if (!t) return
+  popup([
+    { label: t.pinned ? 'Desafixar guia' : 'Fixar guia', enabled: !t.private, click: () => togglePin(t) },
+    { label: 'Fechar guia', click: () => closeTab(t) }
+  ])
+}
+
+/* ---------- menu principal ---------- */
+
+async function askRestart() {
+  const { response } = await dialog.showMessageBox(win, {
+    message: 'Essa mudança vale depois de reiniciar o Guará.',
+    buttons: ['Reiniciar agora', 'Depois'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true
+  })
+  if (response !== 0) return
+  app.relaunch()
+  app.quit()
+}
+
+function applyProxy() {
+  const config = settings.proxy ? { mode: 'fixed_servers', proxyRules: settings.proxy } : { mode: 'system' }
+  return Promise.all([ses, privateSes].map((s) => s.setProxy(config).then(() => s.closeAllConnections())))
+}
+
+async function setProxy(value) {
+  settings.proxy = value
+  settings.save()
+  await applyProxy()
+  for (const t of tabs) t.view?.webContents.setWebRTCIPHandlingPolicy(value ? 'disable_non_proxied_udp' : 'default_public_interface_only')
+}
+
+// nos testes o menu é montado (para pegar erros), mas não aparece na tela
+const popup = (template) => {
+  const menu = Menu.buildFromTemplate(template)
+  if (!HIDDEN) menu.popup({ window: win })
+}
+
+function mainMenu() {
+  const host = hostOf(active.url)
+  const web = /^https?:/.test(active.url)
+  const wc = active.view.webContents
+  const check = (label, key, after) => ({
+    label,
+    type: 'checkbox',
+    checked: settings[key],
+    click: () => { settings[key] = !settings[key]; settings.save(); after?.() }
+  })
+  const reload = () => wc.reload()
+  popup([
+    { label: 'Nova guia privada', accelerator: 'CmdOrCtrl+Shift+N', click: () => newTab(HOME, { private: true }) },
+    { label: 'Capturar tela', accelerator: 'CmdOrCtrl+Shift+S', click: screenshot },
+    { type: 'separator' },
+    {
+      label: 'Neste site',
+      enabled: web,
+      submenu: [
+        { label: 'Bloquear anúncios e rastreadores', type: 'checkbox', checked: !allowed.has(host), click: () => actions.shield() },
+        {
+          label: 'Bloquear scripts', type: 'checkbox', checked: settings.scriptsOff.includes(host),
+          click: () => {
+            settings.scriptsOff = settings.scriptsOff.includes(host) ? settings.scriptsOff.filter((h) => h !== host) : [...settings.scriptsOff, host]
+            settings.save()
+            reload()
+          }
+        },
+        { label: 'Mostrar elementos ocultos', enabled: !!settings.hidden[host], click: () => { delete settings.hidden[host]; settings.save(); reload() } }
+      ]
+    },
+    {
+      label: 'Proteções',
+      submenu: [
+        check('Bloqueio agressivo (quadros de terceiros)', 'aggressive', reload),
+        check('Bloquear banners de cookies', 'cookieBanners', askRestart),
+        check('Dificultar fingerprinting', 'fingerprint', reload),
+        check('Somente HTTPS', 'httpsOnly'),
+        check('Desativar WebGL', 'blockWebgl', askRestart),
+        check('Pedir sites em inglês (en-US)', 'englishSites', askRestart),
+        check('Sem cache em disco', 'noDiskCache', askRestart),
+        check('Apagar cookies e dados ao fechar', 'clearOnExit'),
+        { type: 'separator' },
+        { label: 'Apagar dados agora…', click: clearData }
+      ]
+    },
+    check('Economizar memória (suspender guias paradas)', 'memorySaver'),
+    {
+      label: 'Buscador',
+      submenu: Object.entries(SEARCH).map(([id, engine]) => ({
+        label: engine.name, type: 'radio', checked: settings.search === id,
+        click: () => { settings.search = id; settings.save(); showHome(wc) }
+      }))
+    },
+    {
+      label: 'Proxy',
+      submenu: [
+        { label: 'Do sistema', type: 'radio', checked: !settings.proxy, click: () => setProxy('') },
+        { label: 'Tor local (porta 9050)', type: 'radio', checked: settings.proxy === TOR, click: () => setProxy(TOR) },
+        { label: 'Outro (editar o arquivo de configurações)', type: 'radio', checked: !!settings.proxy && settings.proxy !== TOR, click: () => shell.openPath(settings.file) }
+      ]
+    },
+    check('Corretor ortográfico (baixa dicionários do Google)', 'spellcheck', () => { for (const s of [ses, privateSes]) s.setSpellCheckerEnabled(settings.spellcheck) }),
+    { label: 'Meus filtros…', click: () => shell.openPath(userFile('meus-filtros.txt')) },
+    { type: 'separator' },
+    { label: 'Guará ' + app.getVersion(), enabled: false }
+  ])
 }
 
 const actions = {
   new: () => newTab(),
+  newPrivate: () => newTab(HOME, { private: true }),
   close: (id) => closeTab(tabs.find((t) => t.id === id)),
   select: (id) => select(tabs.find((t) => t.id === id)),
+  tabMenu: (id) => tabMenu(tabs.find((t) => t.id === id)),
+  menu: mainMenu,
   go: (text) => {
-    const url = fromInput(String(text))
+    const url = fromInput(String(text), SEARCH[settings.search].url)
     if (!url) return
     active.view.webContents.loadURL(url).catch(() => {})
     active.view.webContents.focus()
@@ -177,7 +454,7 @@ const actions = {
     const host = hostOf(active.url)
     if (!host) return
     if (!allowed.delete(host)) allowed.add(host)
-    fs.writeFileSync(allowFile(), JSON.stringify([...allowed]))
+    fs.writeFileSync(userFile('allow.json'), JSON.stringify([...allowed]))
     active.view.webContents.reload()
     send()
   },
@@ -193,6 +470,8 @@ function setupMenu() {
     label: 'Guará',
     submenu: [
       key('CmdOrCtrl+T', () => newTab()),
+      key('CmdOrCtrl+Shift+N', () => newTab(HOME, { private: true })),
+      key('CmdOrCtrl+Shift+S', screenshot),
       key('CmdOrCtrl+W', () => closeTab()),
       key('CmdOrCtrl+L', focusAddress),
       key('CmdOrCtrl+R', () => active.view.webContents.reload()),
@@ -210,18 +489,61 @@ function setupMenu() {
   }, { role: 'editMenu' }]))
 }
 
-function setupPrivacy() {
-  ses.setSpellCheckerEnabled(false) // o corretor baixa dicionários do Google
+/* ---------- privacidade ---------- */
+
+function themeSearch(s) {
+  const expirationDate = Date.now() / 1000 + 365 * 86400
+  for (const [name, value] of Object.entries(DDG_THEME)) {
+    s.cookies.set({ url: 'https://' + DDG, name, value, secure: true, expirationDate }).catch((err) => console.error('tema:', err.message))
+  }
+}
+
+function setupSession(s) {
+  themeSearch(s)
+  s.setSpellCheckerEnabled(settings.spellcheck)
+  if (settings.englishSites) s.setUserAgent(app.userAgentFallback, 'en-US,en')
   const ok = new Set(['fullscreen', 'pointerLock', 'clipboard-sanitized-write'])
-  ses.setPermissionRequestHandler((_wc, perm, cb) => cb(ok.has(perm)))
-  ses.setPermissionCheckHandler((_wc, perm) => ok.has(perm))
-  ses.webRequest.onBeforeSendHeaders((d, cb) => {
-    d.requestHeaders.DNT = '1'
-    d.requestHeaders['Sec-GPC'] = '1'
-    cb({ requestHeaders: d.requestHeaders })
+  s.setPermissionRequestHandler((_wc, perm, cb) => cb(ok.has(perm)))
+  s.setPermissionCheckHandler((_wc, perm) => ok.has(perm))
+  s.registerPreloadScript({ type: 'frame', filePath: path.join(__dirname, 'page-preload.js') })
+
+  if (blocker) {
+    // o adblocker registra os mesmos canais a cada sessão
+    ipcMain.removeHandler('@ghostery/adblocker/inject-cosmetic-filters')
+    ipcMain.removeHandler('@ghostery/adblocker/is-mutation-observer-enabled')
+    blocker.enableBlockingInSession(s)
+  }
+
+  // O Electron aceita um ouvinte por evento: estes substituem os do adblocker e chamam os dele
+  s.webRequest.onBeforeSendHeaders((d, cb) => {
+    const h = d.requestHeaders
+    h.DNT = '1'
+    h['Sec-GPC'] = '1'
+    const key = Object.keys(h).find((k) => k.toLowerCase() === 'referer')
+    const short = key && trimReferrer(h[key], d.url)
+    if (short) h[key] = short
+    if (hostOf(d.url) === GOOGLE_LOGIN) {
+      for (const k of Object.keys(h)) if (/^sec-ch-ua|^user-agent$/i.test(k)) delete h[k]
+      h['User-Agent'] = FIREFOX_UA
+    }
+    cb({ requestHeaders: h })
   })
-  // O Electron aceita um ouvinte por evento: este substitui o do adblocker e chama o dele no final
-  ses.webRequest.onBeforeRequest((d, cb) => {
+  s.webRequest.onHeadersReceived((d, cb) => {
+    const site = siteOf(d)
+    const finish = (res) => {
+      if (d.resourceType !== 'mainFrame' && d.resourceType !== 'subFrame') return cb(res)
+      const headers = { ...(res.responseHeaders ?? d.responseHeaders) }
+      headers['X-DNS-Prefetch-Control'] = ['off']
+      if (settings.scriptsOff.includes(site)) {
+        const csp = Object.keys(headers).find((k) => k.toLowerCase() === 'content-security-policy') ?? 'Content-Security-Policy'
+        headers[csp] = [...(headers[csp] ?? []), "script-src 'none'"]
+      }
+      cb({ ...res, responseHeaders: headers })
+    }
+    if (!blocker || allowed.has(site)) return finish({})
+    blocker.onHeadersReceived(d, finish)
+  })
+  s.webRequest.onBeforeRequest((d, cb) => {
     if (d.resourceType === 'mainFrame') {
       if (d.method === 'GET' && /^https?:/.test(d.url)) {
         let url = cleanUrl(d.url)
@@ -231,49 +553,62 @@ function setupPrivacy() {
       }
       return cb({})
     }
-    if (!blocker || !/^(https?|wss?):/.test(d.url) || shieldOff(d.webContents)) return cb({})
-    blocker.onBeforeRequest(d, (res) => {
-      const t = tabOf(d.webContents)
+    const site = siteOf(d)
+    if (!/^(https?|wss?):/.test(d.url) || allowed.has(site)) return cb({})
+    const count = (res) => {
       if (res.cancel || res.redirectURL) {
         total++
+        const t = tabOf(d.webContents)
         if (t) { t.blocked++; if (t === active) send() }
       }
       cb(res)
-    })
+    }
+    // o login do Google usa um quadro de outro domínio; não entra no modo agressivo
+    if (settings.aggressive && d.resourceType === 'subFrame' && getDomain(d.url) !== getDomain(d.webContents?.getURL() || d.url) && hostOf(d.url) !== GOOGLE_LOGIN) return count({ cancel: true })
+    if (!blocker) return cb({})
+    blocker.onBeforeRequest(d, count)
   })
 }
 
 async function loadBlocker() {
-  const cache = path.join(app.getPath('userData'), 'filtros.bin')
+  const cache = userFile(settings.cookieBanners ? 'filtros-completos.bin' : 'filtros.bin')
+  const fetchLists = (caching) =>
+    ElectronBlocker[settings.cookieBanners ? 'fromPrebuiltFull' : 'fromPrebuiltAdsAndTracking'](net.fetch, caching)
   // listas com mais de 3 dias são baixadas de novo; sem rede, usa a cópia antiga
   const fresh = fs.existsSync(cache) && Date.now() - fs.statSync(cache).mtimeMs < 3 * 864e5
   const read = () => fs.promises.readFile(cache)
   try {
-    if (fresh) blocker = await ElectronBlocker.fromPrebuiltAdsAndTracking(net.fetch, { path: cache, read, write: fs.promises.writeFile })
+    if (fresh) blocker = await fetchLists({ path: cache, read, write: fs.promises.writeFile })
     else {
-      blocker = await ElectronBlocker.fromPrebuiltAdsAndTracking(net.fetch)
+      blocker = await fetchLists()
       await fs.promises.writeFile(cache, blocker.serialize())
     }
   } catch (err) {
     console.error('adblock:', err.message)
     try { blocker = ElectronBlocker.deserialize(await read()) } catch { return }
   }
+
+  // filtros da pessoa, por cima das listas
+  const mine = userFile('meus-filtros.txt')
+  if (!fs.existsSync(mine)) fs.writeFileSync(mine, '! Um filtro por linha, na sintaxe do uBlock Origin.\n! Exemplo: ||anuncios.exemplo.com^\n! Vale depois de reiniciar o Guará.\n')
+  const added = fs.readFileSync(mine, 'utf8').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('!'))
+  if (added.length) blocker.updateFromDiff({ added })
+
   const inject = blocker.onInjectCosmeticFilters
   blocker.onInjectCosmeticFilters = (e, url, msg) => (allowed.has(hostOf(e.sender.getURL())) ? undefined : inject(e, url, msg))
-  const headers = blocker.onHeadersReceived
-  blocker.onHeadersReceived = (d, cb) => (shieldOff(d.webContents) ? cb({}) : headers(d, cb))
-  blocker.enableBlockingInSession(ses)
-  setupPrivacy() // reassume o onBeforeRequest
 }
 
 // Versão nova no GitHub: baixa em segundo plano, instala por cima e mantém os dados
 function checkUpdates() {
   if (!app.isPackaged) return
-  autoUpdater.autoInstallOnAppQuit = !process.env.GUARA_HIDDEN
+  autoUpdater.autoInstallOnAppQuit = !HIDDEN
   autoUpdater.on('error', (err) => console.error('atualização:', err.message)) // sem rede: tenta depois
-  autoUpdater.once('update-downloaded', async ({ version }) => {
+  let announced = '' // cada versão é avisada uma vez só
+  autoUpdater.on('update-downloaded', async ({ version }) => {
+    if (version === announced) return
+    announced = version
     console.log('atualização baixada:', version)
-    if (!win || process.env.GUARA_HIDDEN) return
+    if (!win || HIDDEN) return
     const { response } = await dialog.showMessageBox(win, {
       type: 'info',
       title: 'Atualização do Guará',
@@ -288,7 +623,7 @@ function checkUpdates() {
   })
   const check = () => autoUpdater.checkForUpdates().catch(() => {})
   check()
-  setInterval(check, 4 * 3600e3)
+  setInterval(check, 60e3) // uma versão nova aparece em até 1 minuto
 }
 
 const argUrl = (argv) => argv.slice(1).find((a) => /^https?:\/\//.test(a))
@@ -302,18 +637,37 @@ else {
     if (argUrl(argv)) newTab(argUrl(argv))
   })
 
+  ipcMain.on('fingerprint-seed', (e, host) => {
+    const top = hostOf(e.sender.getURL()) || String(host)
+    const off = !settings.fingerprint || allowed.has(top) || host === GOOGLE_LOGIN
+    // uma semente por site e por execução
+    e.returnValue = off ? 0 : crypto.createHash('sha256').update(seed + top).digest().readUInt32BE() || 1
+  })
+  // o que o servidor vê no login do Google tem de bater com o que o JavaScript vê
+  ipcMain.on('is-google-login', (e, host) => { e.returnValue = host === GOOGLE_LOGIN && FIREFOX_UA })
+
+  let cleaned = false
+  app.on('before-quit', (e) => {
+    fs.writeFileSync(userFile('total.json'), JSON.stringify(total))
+    if (!settings.clearOnExit || cleaned || !ses) return
+    e.preventDefault() // apaga antes de sair
+    cleaned = true
+    wipe(ses).finally(() => app.quit())
+  })
+
   app.whenReady().then(async () => {
-    try { allowed = new Set(JSON.parse(fs.readFileSync(allowFile()))) } catch {}
-    try { total = Number(JSON.parse(fs.readFileSync(totalFile()))) || 0 } catch {}
-    app.on('before-quit', () => fs.writeFileSync(totalFile(), JSON.stringify(total)))
+    try { allowed = new Set(JSON.parse(fs.readFileSync(userFile('allow.json')))) } catch {}
+    try { total = Number(JSON.parse(fs.readFileSync(userFile('total.json')))) || 0 } catch {}
     // DNS criptografado; cai para o DNS do sistema se a rede bloquear
     app.configureHostResolver({ secureDnsMode: 'automatic', secureDnsServers: ['https://dns.quad9.net/dns-query'] })
-    ses = session.fromPartition('persist:web')
-    setupPrivacy()
+    ses = session.fromPartition('persist:web', { cache: !settings.noDiskCache })
+    privateSes = session.fromPartition('private', { cache: false }) // só na memória
     await loadBlocker() // antes da primeira guia, para nada passar sem filtro
+    setupSession(ses)
+    setupSession(privateSes)
+    await applyProxy().catch((err) => console.error('proxy:', err.message))
 
-    // GUARA_HIDDEN=1: testes rodam sem abrir janela na tela
-    win = new BaseWindow({ show: !process.env.GUARA_HIDDEN, titleBarStyle: 'hidden', titleBarOverlay: { color: '#19130f', symbolColor: '#f6eee6', height: 54 }, width: 1360, height: 800, icon: path.join(__dirname, 'assets', 'icon.ico'), minWidth: 500, minHeight: 300, title: 'Guará', backgroundColor: '#19130f' })
+    win = new BaseWindow({ show: !HIDDEN, titleBarStyle: 'hidden', titleBarOverlay: { color: '#19130f', symbolColor: '#f6eee6', height: 54 }, width: 1360, height: 800, icon: path.join(__dirname, 'assets', 'icon.ico'), minWidth: 500, minHeight: 300, title: 'Guará', backgroundColor: '#19130f' })
     ui = new WebContentsView({ webPreferences: { preload: path.join(__dirname, 'preload.js') } })
     win.contentView.addChildView(ui)
     win.setMenuBarVisibility(false)
@@ -324,7 +678,10 @@ else {
     })
     setupMenu()
     await ui.webContents.loadFile(path.join(__dirname, 'ui.html'))
+    // fixadas voltam suspensas: só carregam quando abertas
+    for (const url of settings.pinned) if (/^https?:/.test(url)) addTab(url, { pinned: true, title: hostOf(url) })
     newTab(argUrl(process.argv))
+    setInterval(discardIdle, Math.min(60e3, settings.discardMinutes * 30e3))
     checkUpdates()
   })
 }

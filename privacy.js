@@ -1,6 +1,6 @@
 // Regras puras de URL, separadas para poder testar sem abrir o Electron.
 const TRACKING = /^(utm_\w+|fbclid|gclid|dclid|gbraid|wbraid|msclkid|yclid|ttclid|twclid|igshid|mc_eid|_openstat|vero_id|wickedid)$/i
-const SEARCH = 'https://duckduckgo.com/?q='
+const DUCK = 'https://duckduckgo.com/'
 
 const isLocal = (host) =>
   host === 'localhost' || host === '[::1]' || !host.includes('.') ||
@@ -24,13 +24,23 @@ function toHttps(raw) {
 }
 
 // Texto da barra de endereço -> URL ou busca
-function fromInput(text) {
+function fromInput(text, search = DUCK) {
   const t = text.trim()
   if (!t) return null
   if (/^(https?|file):\/\//i.test(t)) return t
   if (/^(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(t)) return 'http://' + t
   if (/^[^\s/?#@]+\.[^\s/?#.]{2,}(:\d+)?([/?#]\S*)?$/.test(t)) return 'https://' + t
-  return SEARCH + encodeURIComponent(t)
+  return search + '?q=' + encodeURIComponent(t)
 }
 
-module.exports = { cleanUrl, toHttps, fromInput }
+// Referrer de outra origem vai só com esquema, host e porta. null = não precisa mexer
+function trimReferrer(referrer, url) {
+  try {
+    const from = new URL(referrer)
+    if (from.origin === new URL(url).origin) return null
+    const short = from.origin + '/'
+    return short === referrer ? null : short
+  } catch { return null }
+}
+
+module.exports = { cleanUrl, toHttps, fromInput, trimReferrer }

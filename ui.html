@@ -24,9 +24,14 @@
   .tab button:first-child:hover { background: none; }
   .tab button + button { width: 26px; height: 26px; margin-right: 8px; }
   .tab svg { width: 15px; height: 15px; }
+  .tab.pinned, .tab.pinned.on { flex: 0 0 40px; background: #ffffff0d; }
+  .tab.pinned.on { background: var(--raised); }
+  .tab.pinned button:first-child { padding: 0; text-align: center; font-weight: 600; visibility: visible; }
+  .tab.private { background: #2c2140; }
+  .tab.private.on { background: #4a3670; }
   /* guia estreita demais: some o ×, para nada ficar por cima (fecha com Ctrl+W ou botão do meio) */
   @container (max-width: 76px) { .tab:not(.on) button + button { display: none; } }
-  @container (max-width: 40px) { .tab:not(.on) button:first-child { visibility: hidden; } }
+  @container (max-width: 40px) { .tab:not(.on):not(.pinned) button:first-child { visibility: hidden; } }
 
   form { display: flex; align-items: center; gap: 5px; height: 58px; padding: 0 15px; background: var(--surface); border-bottom: 1px solid var(--line); }
   .address { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; height: 40px; margin: 0 12px 0 10px; padding: 0 14px; border: 1px solid var(--line); border-radius: 10px; background: #1d1713; color: var(--muted); }
@@ -54,6 +59,7 @@
     <input id="url" aria-label="Endereço ou busca" placeholder="Pesquise ou digite um endereço" spellcheck="false">
   </label>
   <button type="button" data-do="shield" id="shield"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.500 7-10V6z"/></svg><span id="count">0</span></button>
+  <button type="button" data-do="menu" title="Proteções e mais" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
   <button type="button" data-do="clear" title="Apagar dados de navegação" aria-label="Apagar dados de navegação"><svg viewBox="0 0 24 24"><path d="m20 4-7 7m-3-1 4 4m-4-4c-1 2-3 3-6 3 1 4 4 7 8 8 1-2 2-5 2-7M7 16l2-2m1 5 1.500-3"/></svg></button>
 </form>
 <script>
@@ -85,14 +91,19 @@
   guara.on('state', (s) => {
     const tabs = s.tabs.map((t) => {
       const div = document.createElement('div')
-      div.className = 'tab' + (t.id === s.active ? ' on' : '')
+      div.className = 'tab' + (t.id === s.active ? ' on' : '') + (t.pinned ? ' pinned' : '') + (t.private ? ' private' : '')
       const title = button(t.title, () => guara.do('select', t.id))
-      title.textContent = t.title // título vem do site: nunca como HTML
-      div.append(title, button('Fechar ' + t.title, () => guara.do('close', t.id), ICONS.close))
+      // título vem do site: nunca como HTML
+      title.textContent = t.pinned ? [...t.title][0].toUpperCase() : (t.private ? 'Privada · ' : '') + t.title
+      div.oncontextmenu = (e) => { e.preventDefault(); guara.do('tabMenu', t.id) }
+      div.append(title)
+      if (!t.pinned) div.append(button('Fechar ' + t.title, () => guara.do('close', t.id), ICONS.close))
       div.onauxclick = (e) => { if (e.button === 1) guara.do('close', t.id) }
       return div
     })
-    $('tabs').replaceChildren(...tabs, button('Nova guia (Ctrl+T)', () => guara.do('new'), ICONS.add))
+    const add = button('Nova guia (Ctrl+T). Botão direito: guia privada', () => guara.do('new'), ICONS.add)
+    add.oncontextmenu = (e) => { e.preventDefault(); guara.do('newPrivate') }
+    $('tabs').replaceChildren(...tabs, add)
 
     // não apaga o que a pessoa está digitando
     const key = s.active + s.url
