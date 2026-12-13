@@ -2,7 +2,7 @@ const assert = require('node:assert')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { cleanUrl, toHttps, fromInput, trimReferrer, storeId } = require('./privacy')
+const { cleanUrl, toHttps, fromInput, trimReferrer, storeId, translateUrl } = require('./privacy')
 const settings = require('./settings')
 
 assert.equal(cleanUrl('https://a.com/p?utm_source=x&id=1&fbclid=y'), 'https://a.com/p?id=1')
@@ -27,6 +27,8 @@ assert.equal(storeId('https://chromewebstore.google.com/detail/' + id + '?hl=pt'
 assert.equal(storeId('https://evil.com/detail/x/' + id), null)
 assert.equal(storeId('https://chromewebstore.google.com.evil.com/detail/' + id), null)
 assert.equal(storeId('https://chromewebstore.google.com/category/extensions'), null)
+assert.ok(translateUrl('https://a.com/p?q=1&x=2').endsWith('&u=https%3A%2F%2Fa.com%2Fp%3Fq%3D1%26x%3D2'))
+for (const no of ['', 'file:///c/home.html', 'http://192.168.0.1/', 'http://localhost:3000/', 'https://a-com.translate.goog/']) assert.equal(translateUrl(no), null)
 
 // configurações: arquivo estragado ou com tipos errados não derruba o navegador
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guara-'))

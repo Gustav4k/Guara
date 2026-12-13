@@ -46,4 +46,13 @@ function trimReferrer(referrer, url) {
 // id da extensão quando o endereço é a página dela na loja oficial; senão null
 const storeId = (url) => /^https:\/\/chromewebstore\.google\.com\/detail\/(?:[^/?#]+\/)?([a-p]{32})(?:[/?#]|$)/.exec(url)?.[1] ?? null
 
-module.exports = { cleanUrl, toHttps, fromInput, trimReferrer, storeId }
+// endereço da página traduzida para português pelo Google; null se não dá para traduzir (local ou já traduzida)
+function translateUrl(raw) {
+  try {
+    const url = new URL(raw)
+    if (!/^https?:$/.test(url.protocol) || isLocal(url.hostname) || url.hostname.endsWith('.translate.goog')) return null
+    return 'https://translate.google.com/translate?sl=auto&tl=pt&hl=pt-BR&u=' + encodeURIComponent(url.href)
+  } catch { return null }
+}
+
+module.exports = { cleanUrl, toHttps, fromInput, trimReferrer, storeId, translateUrl }

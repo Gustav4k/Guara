@@ -1,7 +1,7 @@
 // Extensões: instalação pela Chrome Web Store, popup e remoção.
 // shortcut: o Electron só tem parte das APIs de extensão (sem ícone na barra nem menu de contexto);
 // para mais, ver electron-chrome-extensions (conferir a licença).
-const { app, WebContentsView } = require('electron')
+const { app, dialog, WebContentsView } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const { storeId } = require('./privacy')
@@ -9,8 +9,8 @@ const { installChromeWebStore, uninstallExtension, downloadExtension } = require
 
 const STORE = 'https://chromewebstore.google.com/category/extensions'
 
-// testing: nos testes vale também uma extensão solta na pasta, sem baixar nada
-function createExtensions({ ses, getWin, getPopups, openTab, top, testing, changed }) {
+// testing: nos testes a pasta vem de GUARA_PICK, sem abrir o seletor
+function createExtensions({ ses, getWin, getPopups, openTab, top, testing, changed, settings }) {
   let popup = null
   let installing = false
   const folder = path.join(app.getPath('userData'), 'Extensions')
@@ -30,8 +30,12 @@ function createExtensions({ ses, getWin, getPopups, openTab, top, testing, chang
   }
 
   ses.registerPreloadScript({ type: 'service-worker', filePath: path.join(__dirname, 'ext-preload.js') })
-  const ready = installChromeWebStore({ session: ses, beforeInstall, allowUnpackedExtensions: testing })
+  // pasta que sumiu (pen drive, por exemplo) continua na lista para a próxima vez
+  const loadFolders = () => Promise.all(settings.extensionFolders.map((dir) =>
+    ses.extensions.loadExtension(String(dir)).catch((err) => console.error('extensões:', err.message))))
+  const ready = installChromeWebStore({ session: ses, beforeInstall })
     .catch((err) => console.error('extensões:', err.message))
+    .then(loadFolders)
 
   const tell = (message, detail) => getPopups().confirm({ message, detail, buttons: ['OK'] })
 
@@ -57,6 +61,26 @@ function createExtensions({ ses, getWin, getPopups, openTab, top, testing, chang
     } finally {
       installing = false
       changed()
+    }
+  }
+
+  // extensão própria: a pasta com o manifest.json é usada onde está, sem cópia
+  async function addFolder() {
+    const dir = testing
+      ? process.env.GUARA_PICK
+      : (await dialog.showOpenDialog(getWin(), { title: 'Pasta da extensão (a que tem o manifest.json)', properties: ['openDirectory'] })).filePaths[0]
+    if (!dir) return
+    try {
+      const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'))
+      const name = String(manifest.name ?? path.basename(dir))
+      if ((await beforeInstall({ localizedName: name, manifest })).action !== 'allow') return
+      const ext = await ses.extensions.loadExtension(dir)
+      if (!settings.extensionFolders.includes(dir)) settings.extensionFolders.push(dir)
+      settings.save()
+      await tell('"' + ext.name + '" foi adicionada.', 'Ela fica no menu, em Extensões. Se mudar os arquivos, reabra o Guará.')
+    } catch (err) {
+      console.error('extensões:', err.message)
+      await tell('Não foi possível adicionar a extensão.', err.code === 'ENOENT' ? 'Essa pasta não tem um arquivo manifest.json.' : err.message)
     }
   }
 
@@ -96,9 +120,17 @@ function createExtensions({ ses, getWin, getPopups, openTab, top, testing, chang
   }
 
   async function remove(ext) {
-    const choice = await getPopups().confirm({ message: 'Remover "' + ext.name + '"?', detail: 'Os dados guardados pela extensão também são apagados.', buttons: ['Cancelar', 'Remover'] })
+    const own = settings.extensionFolders.find((dir) => path.resolve(dir) === path.resolve(ext.path))
+    const detail = own ? 'Ela sai do Guará. A sua pasta não é apagada.' : 'Os dados guardados pela extensão também são apagados.'
+    const choice = await getPopups().confirm({ message: 'Remover "' + ext.name + '"?', detail, buttons: ['Cancelar', 'Remover'] })
     if (choice !== 1) return
     closePopup()
+    if (own) {
+      // nunca passa pelo desinstalador: ele apaga arquivos
+      settings.extensionFolders = settings.extensionFolders.filter((dir) => dir !== own)
+      settings.save()
+      return ses.extensions.removeExtension(ext.id)
+    }
     await uninstallExtension(ext.id, { session: ses }).catch((err) => console.error('extensões:', err.message))
     ses.extensions.removeExtension(ext.id)
   }
@@ -110,6 +142,7 @@ function createExtensions({ ses, getWin, getPopups, openTab, top, testing, chang
       icon: 'puzzle',
       submenu: [
         { label: 'Abrir a Chrome Web Store', icon: 'plus', click: () => openTab(STORE) },
+        { label: 'Adicionar de uma pasta…', icon: 'save', click: addFolder },
         { type: 'separator' },
         ...(list.length
           ? list.map((ext) => {

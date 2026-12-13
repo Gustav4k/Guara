@@ -24,7 +24,8 @@ const DEFAULTS = {
   proxy: '',
   scriptsOff: [], // sites com scripts bloqueados
   hidden: {}, // site -> seletores que a pessoa ocultou
-  pinned: [] // endereços das guias fixadas
+  pinned: [], // endereços das guias fixadas
+  extensionFolders: [] // pastas de extensões próprias
 }
 
 // dir = pasta userData; um arquivo corrompido volta aos padrões em vez de travar o navegador

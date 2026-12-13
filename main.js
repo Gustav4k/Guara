@@ -6,7 +6,7 @@ const { pathToFileURL } = require('node:url')
 const { ElectronBlocker } = require('@ghostery/adblocker-electron')
 const { autoUpdater } = require('electron-updater')
 const { getDomain } = require('tldts')
-const { cleanUrl, toHttps, fromInput, trimReferrer, storeId } = require('./privacy')
+const { cleanUrl, toHttps, fromInput, trimReferrer, storeId, translateUrl } = require('./privacy')
 const { load, SEARCH } = require('./settings')
 const { createPopups } = require('./popups')
 const { createExtensions } = require('./extensions')
@@ -84,6 +84,7 @@ function send() {
     blocked: t?.blocked ?? 0,
     shield: !allowed.has(hostOf(url)),
     store: !!storeId(url),
+    translate: !!translateUrl(url),
     installing: !!extensions?.installing,
     adblock: !!blocker
   })
@@ -679,6 +680,10 @@ const actions = {
     send()
   },
   clear: () => clearData(),
+  translate: () => {
+    const url = translateUrl(active.url)
+    if (url) active.view.webContents.loadURL(url).catch(() => {})
+  },
   install: () => extensions.install(active.url, titleOf(active).replace(/ [-–] Chrome Web Store$/, '')),
   ready: send
 }
@@ -908,7 +913,7 @@ else {
     setupSession(ses)
     setupSession(privateSes)
     await applyProxy().catch((err) => console.error('proxy:', err.message))
-    extensions = createExtensions({ ses, getWin: () => win, getPopups: () => popups, openTab: (url) => newTab(url), top: () => BAR, testing: HIDDEN, changed: send })
+    extensions = createExtensions({ ses, getWin: () => win, getPopups: () => popups, openTab: (url) => newTab(url), top: () => BAR, testing: HIDDEN, changed: send, settings })
     await extensions.ready
 
     win = new BaseWindow({ show: !HIDDEN, titleBarStyle: 'hidden', titleBarOverlay: { color: '#19130f', symbolColor: '#f6eee6', height: 54 }, width: 1360, height: 800, icon: path.join(__dirname, 'assets', 'icon.ico'), minWidth: 500, minHeight: 300, title: 'Guará', backgroundColor: '#19130f' })

@@ -73,6 +73,7 @@
   </label>
   <button type="button" data-do="install" id="install" title="Instalar esta extensão" hidden>Adicionar ao Guará</button>
   <button type="button" data-do="shield" id="shield"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.500 7-10V6z"/></svg><span id="count">0</span></button>
+  <button type="button" data-do="translate" id="translate" title="Traduzir para português (usa o Google Tradutor)" aria-label="Traduzir página" disabled><svg viewBox="0 0 24 24"><path d="M4 5h9M8.500 3v2M11 5c-1 4-4 7-7 8.500M6 8c1.500 2.500 3.500 4 6 5M12 21l4.500-10L21 21M13.500 18h6"/></svg></button>
   <button type="button" data-do="menu" title="Proteções e mais" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
   <button type="button" data-do="clear" title="Apagar dados de navegação" aria-label="Apagar dados de navegação"><svg viewBox="0 0 24 24"><path d="m20 4-7 7m-3-1 4 4m-4-4c-1 2-3 3-6 3 1 4 4 7 8 8 1-2 2-5 2-7M7 16l2-2m1 5 1.500-3"/></svg></button>
 </form>
@@ -200,6 +201,7 @@
     $('lock').title = insecure ? 'Conexão não segura (sem HTTPS)' : ''
 
     $('install').hidden = !s.store
+    $('translate').disabled = !s.translate
     $('install').disabled = s.installing
     $('install').textContent = s.installing ? 'Baixando…' : 'Adicionar ao Guará'
     const sh = $('shield')
