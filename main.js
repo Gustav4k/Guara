@@ -8,6 +8,7 @@ const { autoUpdater } = require('electron-updater')
 const { getDomain } = require('tldts')
 const { cleanUrl, toHttps, fromInput, trimReferrer } = require('./privacy')
 const { load, SEARCH } = require('./settings')
+const { createPopups } = require('./popups')
 
 const BAR = 113
 const HOME = pathToFileURL(path.join(__dirname, 'home.html')).href
@@ -32,7 +33,11 @@ app.commandLine.appendSwitch('disable-features', 'Prerender2') // sem carregar p
 if (settings.englishSites) app.commandLine.appendSwitch('lang', 'en-US')
 app.userAgentFallback = app.userAgentFallback.replace(/ (Electron|guara|Guará)\/\S+/gi, '')
 
-let win, ui, ses, privateSes, blocker
+let win, ui, ses, privateSes, blocker, popups
+let history = [] // {url, title}, mais recente primeiro; nada de guia privada
+let favorites = []
+const downloads = []
+let saveTimer = null
 let tabs = []
 let active = null
 let fullscreen = false
@@ -75,6 +80,20 @@ function send() {
   })
 }
 
+function saveLists() {
+  clearTimeout(saveTimer)
+  saveTimer = null
+  fs.writeFileSync(userFile('historico.json'), JSON.stringify(history))
+  fs.writeFileSync(userFile('favoritos.json'), JSON.stringify(favorites))
+}
+const saveSoon = () => { saveTimer ??= setTimeout(saveLists, 2000) }
+
+function remember(url, title) {
+  if (!settings.history || !/^https?:/.test(url)) return
+  history = [{ url, title: title || url }, ...history.filter((h) => h.url !== url)].slice(0, 500)
+  saveSoon()
+}
+
 function savePinned() {
   settings.pinned = tabs.filter((t) => t.pinned && /^https?:/.test(t.url)).map((t) => t.url)
   settings.save()
@@ -85,10 +104,12 @@ function layout() {
   ui.setBounds({ x: 0, y: 0, width, height: BAR })
   const top = fullscreen ? 0 : BAR
   active?.view?.setBounds({ x: 0, y: top, width, height: height - top })
+  popups?.layout()
 }
 
 function select(t) {
   if (!t) return
+  if (t !== active) popups?.close()
   if (!t.view) wake(t)
   // trocar ou fechar a guia em tela cheia não pode deixar a barra escondida
   if (fullscreen && t !== active) { fullscreen = false; win.setFullScreen(false) }
@@ -121,7 +142,7 @@ function createView(t) {
     t.url = e.url
     send()
   })
-  const navigated = (u) => { t.url = u; upgraded.delete(u); if (t.pinned) savePinned(); send() }
+  const navigated = (u) => { t.url = u; upgraded.delete(u); if (t.pinned) savePinned(); if (!t.private) remember(u, wc.getTitle()); send() }
   wc.on('did-navigate', (_e, u) => {
     navigated(u)
     if (hostOf(u) === DDG) wc.insertCSS(DDG_CSS, { cssOrigin: 'user' }).catch(() => {})
@@ -137,6 +158,10 @@ function createView(t) {
     fallbackHttp(wc, http)
   })
   for (const ev of ['page-title-updated', 'did-start-loading', 'did-stop-loading']) wc.on(ev, send)
+  wc.on('page-title-updated', (_e, title) => {
+    const entry = !t.private && history.find((h) => h.url === wc.getURL())
+    if (entry) { entry.title = title; saveSoon() }
+  })
   wc.on('enter-html-full-screen', () => { fullscreen = true; win.setFullScreen(true); layout() })
   wc.on('leave-html-full-screen', () => { fullscreen = false; win.setFullScreen(false); layout() })
   wc.on('context-menu', (_e, p) => pageMenu(t, p))
@@ -147,15 +172,10 @@ function createView(t) {
 
 async function fallbackHttp(wc, http) {
   if (settings.httpsOnly) {
-    if (HIDDEN) return console.log('https-only:', http)
-    const { response } = await dialog.showMessageBox(win, {
-      type: 'warning',
+    const response = await popups.confirm({
       message: hostOf(http) + ' não oferece conexão segura (HTTPS).',
       detail: 'Em HTTP, outras pessoas na rede podem ler e alterar o que você vê e digita.',
-      buttons: ['Voltar', 'Continuar em HTTP'],
-      defaultId: 0,
-      cancelId: 0,
-      noLink: true
+      buttons: ['Voltar', 'Continuar em HTTP']
     })
     if (response !== 1) return
   }
@@ -247,16 +267,15 @@ async function wipe(s) {
 }
 
 async function clearData() {
-  const { response } = await dialog.showMessageBox(win, {
-    type: 'warning',
-    message: 'Apagar cookies, cache e dados de sites?',
-    detail: 'Você será desconectado dos sites.',
-    buttons: ['Cancelar', 'Apagar'],
-    defaultId: 0,
-    cancelId: 0
+  const response = await popups.confirm({
+    message: 'Apagar cookies, cache, histórico e dados de sites?',
+    detail: 'Você será desconectado dos sites. Os favoritos ficam.',
+    buttons: ['Cancelar', 'Apagar']
   })
   if (response !== 1) return
   await wipe(ses)
+  history = []
+  saveLists()
   for (const t of tabs) {
     t.view?.webContents.navigationHistory.clear()
     t.saved = null
@@ -308,41 +327,36 @@ async function hideAt(wc, x, y) {
 }
 
 function pageMenu(t, p) {
+  const top = fullscreen ? 0 : BAR
   const wc = t.view.webContents
   const items = []
   if (/^https?:/.test(p.linkURL)) {
-    items.push({ label: 'Abrir link em nova guia', click: () => newTab(p.linkURL, { private: t.private }) })
-    items.push({ label: 'Abrir link em guia privada', click: () => newTab(p.linkURL, { private: true }) })
-    items.push({ label: 'Copiar link sem rastreadores', click: () => clipboard.writeText(cleanUrl(p.linkURL)) })
+    items.push({ label: 'Abrir link em nova guia', icon: 'tab', click: () => newTab(p.linkURL, { private: t.private }) })
+    items.push({ label: 'Abrir link em guia privada', icon: 'private', click: () => newTab(p.linkURL, { private: true }) })
+    items.push({ label: 'Copiar link sem rastreadores', icon: 'link', click: () => clipboard.writeText(cleanUrl(p.linkURL)) })
   }
   for (const word of p.dictionarySuggestions.slice(0, 5)) items.push({ label: word, click: () => wc.replaceMisspelling(word) })
-  if (p.selectionText) items.push({ label: 'Copiar', role: 'copy' })
-  if (p.isEditable) items.push({ label: 'Colar', role: 'paste' })
-  items.push({ label: 'Voltar', enabled: wc.navigationHistory.canGoBack(), click: () => wc.navigationHistory.goBack() })
-  items.push({ label: 'Recarregar', click: () => wc.reload() })
-  if (/^https?:/.test(t.url)) items.push({ label: 'Ocultar este elemento', click: () => hideAt(wc, p.x, p.y).catch(() => {}) })
-  Menu.buildFromTemplate(items).popup()
+  if (p.selectionText) items.push({ label: 'Copiar', icon: 'copy', click: () => wc.copy() })
+  if (p.isEditable) items.push({ label: 'Colar', icon: 'paste', click: () => wc.paste() })
+  items.push({ label: 'Voltar', icon: 'back', enabled: wc.navigationHistory.canGoBack(), click: () => wc.navigationHistory.goBack() })
+  items.push({ label: 'Recarregar', icon: 'reload', click: () => wc.reload() })
+  if (/^https?:/.test(t.url)) items.push({ label: 'Ocultar este elemento', icon: 'hide', click: () => hideAt(wc, p.x, p.y).catch(() => {}) })
+  popups.menu(items, { x: p.x, y: p.y + top })
 }
 
-function tabMenu(t) {
+function tabMenu(t, x, y) {
   if (!t) return
-  popup([
-    { label: t.pinned ? 'Desafixar guia' : 'Fixar guia', enabled: !t.private, click: () => togglePin(t) },
-    { label: 'Fechar guia', click: () => closeTab(t) }
-  ])
+  popups.menu([
+    { label: t.pinned ? 'Desafixar guia' : 'Fixar guia', icon: 'pin', enabled: !t.private, click: () => togglePin(t) },
+    { label: 'Fechar guia', icon: 'exit', click: () => closeTab(t) }
+  ], { x, y })
 }
 
 /* ---------- menu principal ---------- */
 
 async function askRestart() {
-  const { response } = await dialog.showMessageBox(win, {
-    message: 'Essa mudança vale depois de reiniciar o Guará.',
-    buttons: ['Reiniciar agora', 'Depois'],
-    defaultId: 1,
-    cancelId: 1,
-    noLink: true
-  })
-  if (response !== 0) return
+  const response = await popups.confirm({ message: 'Essa mudança vale depois de reiniciar o Guará.', buttons: ['Depois', 'Reiniciar agora'] })
+  if (response !== 1) return
   app.relaunch()
   app.quit()
 }
@@ -359,11 +373,32 @@ async function setProxy(value) {
   for (const t of tabs) t.view?.webContents.setWebRTCIPHandlingPolicy(value ? 'disable_non_proxied_udp' : 'default_public_interface_only')
 }
 
-// nos testes o menu é montado (para pegar erros), mas não aparece na tela
-const popup = (template) => {
-  const menu = Menu.buildFromTemplate(template)
-  if (!HIDDEN) menu.popup({ window: win })
+const zoomNow = () => Math.round(active.view.webContents.getZoomFactor() * 100) + '%'
+
+function toggleFavorite() {
+  const url = active.url
+  if (!/^https?:/.test(url)) return
+  if (favorites.some((f) => f.url === url)) favorites = favorites.filter((f) => f.url !== url)
+  else favorites.unshift({ url, title: titleOf(active) })
+  saveLists()
 }
+
+const zoom = (d) => {
+  const wc = active.view.webContents
+  wc.setZoomLevel(d === 0 ? 0 : Math.max(-5, Math.min(5, wc.getZoomLevel() + d)))
+  return Math.round(wc.getZoomFactor() * 100) + '%'
+}
+
+async function savePage() {
+  const wc = active.view.webContents
+  const { filePath } = await dialog.showSaveDialog(win, {
+    defaultPath: path.join(app.getPath('downloads'), titleOf(active).replace(/[\\/:*?"<>|]/g, ' ').slice(0, 80) + '.html'),
+    filters: [{ name: 'Página da web', extensions: ['html'] }]
+  })
+  if (filePath) await wc.savePage(filePath, 'HTMLComplete').catch((err) => console.error('salvar:', err.message))
+}
+
+const findInPage = () => popups.find(active.view.webContents)
 
 function mainMenu() {
   const host = hostOf(active.url)
@@ -376,13 +411,48 @@ function mainMenu() {
     click: () => { settings[key] = !settings[key]; settings.save(); after?.() }
   })
   const reload = () => wc.reload()
-  popup([
-    { label: 'Nova guia privada', accelerator: 'CmdOrCtrl+Shift+N', click: () => newTab(HOME, { private: true }) },
-    { label: 'Capturar tela', accelerator: 'CmdOrCtrl+Shift+S', click: screenshot },
+  const link = (x, icon) => ({ label: x.title, title: x.url, icon, click: () => newTab(x.url) })
+  const empty = (label) => ({ type: 'note', label })
+  const state = { progressing: 'baixando', completed: 'concluído', cancelled: 'cancelado', interrupted: 'interrompido' }
+
+  popups.menu([
+    { label: 'Nova guia', icon: 'tab', accelerator: 'CmdOrCtrl+T', click: () => newTab() },
+    { label: 'Nova guia privada', icon: 'private', accelerator: 'CmdOrCtrl+Shift+N', click: () => newTab(HOME, { private: true }) },
     { type: 'separator' },
     {
-      label: 'Neste site',
-      enabled: web,
+      label: 'Histórico', icon: 'history',
+      submenu: [
+        check('Guardar histórico', 'history'),
+        { label: 'Apagar histórico', icon: 'trash', enabled: history.length > 0, click: () => { history = []; saveLists() } },
+        { type: 'separator' },
+        ...(history.length ? history.slice(0, 30).map((h) => link(h, 'history')) : [empty('Nada por aqui ainda.')])
+      ]
+    },
+    {
+      label: 'Favoritos', icon: 'star',
+      submenu: [
+        { label: favorites.some((f) => f.url === active.url) ? 'Remover esta página' : 'Adicionar esta página', icon: 'plus', accelerator: 'CmdOrCtrl+D', enabled: web, click: toggleFavorite },
+        { type: 'separator' },
+        ...(favorites.length ? favorites.map((f) => link(f, 'star')) : [empty('Nenhum favorito ainda.')])
+      ]
+    },
+    {
+      label: 'Downloads', icon: 'download',
+      submenu: downloads.length
+        ? downloads.map((d) => ({ label: d.getFilename() + ' · ' + state[d.getState()], icon: 'download', click: () => shell.showItemInFolder(d.getSavePath()) }))
+        : [empty('Nenhum download nesta sessão.')]
+    },
+    { label: 'Apagar dados de navegação…', icon: 'trash', click: clearData },
+    { type: 'separator' },
+    { type: 'zoom', value: zoomNow(), minus: () => zoom(-0.5), plus: () => zoom(0.5), full: () => win.setFullScreen(!win.isFullScreen()) },
+    { type: 'separator' },
+    { label: 'Imprimir…', icon: 'print', accelerator: 'CmdOrCtrl+P', click: () => wc.print() },
+    { label: 'Localizar na página', icon: 'find', accelerator: 'CmdOrCtrl+F', click: findInPage },
+    { label: 'Salvar página como…', icon: 'save', click: savePage },
+    { label: 'Capturar tela', icon: 'camera', accelerator: 'CmdOrCtrl+Shift+S', click: screenshot },
+    { type: 'separator' },
+    {
+      label: 'Neste site', icon: 'site', enabled: web,
       submenu: [
         { label: 'Bloquear anúncios e rastreadores', type: 'checkbox', checked: !allowed.has(host), click: () => actions.shield() },
         {
@@ -393,45 +463,50 @@ function mainMenu() {
             reload()
           }
         },
-        { label: 'Mostrar elementos ocultos', enabled: !!settings.hidden[host], click: () => { delete settings.hidden[host]; settings.save(); reload() } }
+        { label: 'Mostrar elementos ocultos', icon: 'hide', enabled: !!settings.hidden[host], click: () => { delete settings.hidden[host]; settings.save(); reload() } }
       ]
     },
     {
-      label: 'Proteções',
+      label: 'Proteções', icon: 'shield',
       submenu: [
-        check('Bloqueio agressivo (quadros de terceiros)', 'aggressive', reload),
+        check('Bloqueio agressivo', 'aggressive', reload),
         check('Bloquear banners de cookies', 'cookieBanners', askRestart),
         check('Dificultar fingerprinting', 'fingerprint', reload),
         check('Somente HTTPS', 'httpsOnly'),
         check('Desativar WebGL', 'blockWebgl', askRestart),
-        check('Pedir sites em inglês (en-US)', 'englishSites', askRestart),
+        check('Pedir sites em inglês', 'englishSites', askRestart),
         check('Sem cache em disco', 'noDiskCache', askRestart),
-        check('Apagar cookies e dados ao fechar', 'clearOnExit'),
-        { type: 'separator' },
-        { label: 'Apagar dados agora…', click: clearData }
+        check('Apagar tudo ao fechar', 'clearOnExit')
       ]
     },
-    check('Economizar memória (suspender guias paradas)', 'memorySaver'),
     {
-      label: 'Buscador',
-      submenu: Object.entries(SEARCH).map(([id, engine]) => ({
-        label: engine.name, type: 'radio', checked: settings.search === id,
-        click: () => { settings.search = id; settings.save(); showHome(wc) }
-      }))
-    },
-    {
-      label: 'Proxy',
+      label: 'Configurações', icon: 'gear',
       submenu: [
-        { label: 'Do sistema', type: 'radio', checked: !settings.proxy, click: () => setProxy('') },
-        { label: 'Tor local (porta 9050)', type: 'radio', checked: settings.proxy === TOR, click: () => setProxy(TOR) },
-        { label: 'Outro (editar o arquivo de configurações)', type: 'radio', checked: !!settings.proxy && settings.proxy !== TOR, click: () => shell.openPath(settings.file) }
+        check('Economizar memória', 'memorySaver'),
+        check('Corretor (dicionários do Google)', 'spellcheck', () => { for (const s of [ses, privateSes]) s.setSpellCheckerEnabled(settings.spellcheck) }),
+        {
+          label: 'Buscador', icon: 'find',
+          submenu: Object.entries(SEARCH).map(([id, engine]) => ({
+            label: engine.name, type: 'radio', checked: settings.search === id,
+            click: () => { settings.search = id; settings.save(); showHome(wc) }
+          }))
+        },
+        {
+          label: 'Proxy', icon: 'link',
+          submenu: [
+            { label: 'Do sistema', type: 'radio', checked: !settings.proxy, click: () => setProxy('') },
+            { label: 'Tor local (porta 9050)', type: 'radio', checked: settings.proxy === TOR, click: () => setProxy(TOR) },
+            { label: 'Outro (editar o arquivo)', type: 'radio', checked: !!settings.proxy && settings.proxy !== TOR, click: () => shell.openPath(settings.file) }
+          ]
+        },
+        { label: 'Meus filtros…', icon: 'shield', click: () => shell.openPath(userFile('meus-filtros.txt')) }
       ]
     },
-    check('Corretor ortográfico (baixa dicionários do Google)', 'spellcheck', () => { for (const s of [ses, privateSes]) s.setSpellCheckerEnabled(settings.spellcheck) }),
-    { label: 'Meus filtros…', click: () => shell.openPath(userFile('meus-filtros.txt')) },
+    { label: 'Ferramentas do desenvolvedor', icon: 'code', accelerator: 'F12', click: () => wc.toggleDevTools() },
     { type: 'separator' },
-    { label: 'Guará ' + app.getVersion(), enabled: false }
-  ])
+    { label: 'Sair', icon: 'exit', click: () => app.quit() },
+    { type: 'note', label: 'Guará ' + app.getVersion() }
+  ], { x: win.getContentBounds().width - 8, y: BAR - 4, right: true })
 }
 
 const actions = {
@@ -439,8 +514,8 @@ const actions = {
   newPrivate: () => newTab(HOME, { private: true }),
   close: (id) => closeTab(tabs.find((t) => t.id === id)),
   select: (id) => select(tabs.find((t) => t.id === id)),
-  tabMenu: (id) => tabMenu(tabs.find((t) => t.id === id)),
-  menu: mainMenu,
+  tabMenu: ({ id, x, y } = {}) => tabMenu(tabs.find((t) => t.id === id), x, y),
+  menu: () => (popups.mode === 'menu' ? popups.close() : mainMenu()),
   go: (text) => {
     const url = fromInput(String(text), SEARCH[settings.search].url)
     if (!url) return
@@ -464,7 +539,6 @@ const actions = {
 
 function setupMenu() {
   const key = (accelerator, click) => ({ label: accelerator, accelerator, click })
-  const zoom = (d) => { const wc = active.view.webContents; wc.setZoomLevel(d === 0 ? 0 : wc.getZoomLevel() + d) }
   const cycle = (d) => select(tabs[(tabs.indexOf(active) + d + tabs.length) % tabs.length])
   Menu.setApplicationMenu(Menu.buildFromTemplate([{
     label: 'Guará',
@@ -473,6 +547,9 @@ function setupMenu() {
       key('CmdOrCtrl+Shift+N', () => newTab(HOME, { private: true })),
       key('CmdOrCtrl+Shift+S', screenshot),
       key('CmdOrCtrl+W', () => closeTab()),
+      key('CmdOrCtrl+F', findInPage),
+      key('CmdOrCtrl+P', () => active.view.webContents.print()),
+      key('CmdOrCtrl+D', toggleFavorite),
       key('CmdOrCtrl+L', focusAddress),
       key('CmdOrCtrl+R', () => active.view.webContents.reload()),
       key('F5', () => active.view.webContents.reload()),
@@ -500,6 +577,10 @@ function themeSearch(s) {
 
 function setupSession(s) {
   themeSearch(s)
+  s.on('will-download', (_e, item) => {
+    downloads.unshift(item)
+    downloads.length = Math.min(downloads.length, 30)
+  })
   s.setSpellCheckerEnabled(settings.spellcheck)
   if (settings.englishSites) s.setUserAgent(app.userAgentFallback, 'en-US,en')
   const ok = new Set(['fullscreen', 'pointerLock', 'clipboard-sanitized-write'])
@@ -608,18 +689,13 @@ function checkUpdates() {
     if (version === announced) return
     announced = version
     console.log('atualização baixada:', version)
-    if (!win || HIDDEN) return
-    const { response } = await dialog.showMessageBox(win, {
-      type: 'info',
-      title: 'Atualização do Guará',
-      message: 'A versão ' + version + ' está pronta.',
+    if (!win) return
+    const response = await popups.confirm({
+      message: 'A versão ' + version + ' do Guará está pronta.',
       detail: 'Reinicie para atualizar. Se preferir depois, ela é instalada quando você fechar o Guará.',
-      buttons: ['Reiniciar agora', 'Depois'],
-      defaultId: 1,
-      cancelId: 1,
-      noLink: true
+      buttons: ['Depois', 'Reiniciar agora']
     })
-    if (response === 0) autoUpdater.quitAndInstall(true, true)
+    if (response === 1) autoUpdater.quitAndInstall(true, true)
   })
   const check = () => autoUpdater.checkForUpdates().catch(() => {})
   check()
@@ -649,6 +725,8 @@ else {
   let cleaned = false
   app.on('before-quit', (e) => {
     fs.writeFileSync(userFile('total.json'), JSON.stringify(total))
+    if (settings.clearOnExit) history = []
+    saveLists()
     if (!settings.clearOnExit || cleaned || !ses) return
     e.preventDefault() // apaga antes de sair
     cleaned = true
@@ -658,6 +736,9 @@ else {
   app.whenReady().then(async () => {
     try { allowed = new Set(JSON.parse(fs.readFileSync(userFile('allow.json')))) } catch {}
     try { total = Number(JSON.parse(fs.readFileSync(userFile('total.json')))) || 0 } catch {}
+    const list = (name) => { try { const v = JSON.parse(fs.readFileSync(userFile(name))); return Array.isArray(v) ? v.filter((x) => /^https?:/.test(x?.url)) : [] } catch { return [] } }
+    history = list('historico.json')
+    favorites = list('favoritos.json')
     // DNS criptografado; cai para o DNS do sistema se a rede bloquear
     app.configureHostResolver({ secureDnsMode: 'automatic', secureDnsServers: ['https://dns.quad9.net/dns-query'] })
     ses = session.fromPartition('persist:web', { cache: !settings.noDiskCache })
@@ -676,6 +757,8 @@ else {
     ipcMain.on('ui', (e, name, arg) => {
       if (e.sender === ui.webContents && Object.hasOwn(actions, name)) actions[name](arg)
     })
+    popups = createPopups(() => win, () => (fullscreen ? 0 : BAR))
+    win.on('blur', () => { if (popups.mode === 'menu') popups.close() })
     setupMenu()
     await ui.webContents.loadFile(path.join(__dirname, 'ui.html'))
     // fixadas voltam suspensas: só carregam quando abertas

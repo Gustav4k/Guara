@@ -17,6 +17,7 @@ const DEFAULTS = {
   noDiskCache: true,
   clearOnExit: false, // desligado de fábrica: apaga logins sem volta
   memorySaver: true,
+  history: true, // histórico de navegação, só neste PC
   discardMinutes: 30,
   spellcheck: false, // baixa dicionários do Google
   proxy: '',

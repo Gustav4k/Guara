@@ -95,7 +95,7 @@
       const title = button(t.title, () => guara.do('select', t.id))
       // título vem do site: nunca como HTML
       title.textContent = t.pinned ? [...t.title][0].toUpperCase() : (t.private ? 'Privada · ' : '') + t.title
-      div.oncontextmenu = (e) => { e.preventDefault(); guara.do('tabMenu', t.id) }
+      div.oncontextmenu = (e) => { e.preventDefault(); guara.do('tabMenu', { id: t.id, x: e.clientX, y: e.clientY }) }
       div.append(title)
       if (!t.pinned) div.append(button('Fechar ' + t.title, () => guara.do('close', t.id), ICONS.close))
       div.onauxclick = (e) => { if (e.button === 1) guara.do('close', t.id) }
