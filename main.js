@@ -86,6 +86,7 @@ function send() {
     store: !!storeId(url),
     translate: !!translateUrl(url),
     installing: !!extensions?.installing,
+    extensions: extensions?.list() ?? [],
     adblock: !!blocker
   })
 }
@@ -680,6 +681,8 @@ const actions = {
     send()
   },
   clear: () => clearData(),
+  extension: (id) => extensions.activate(String(id)),
+  extensionMenu: ({ id, x, y } = {}) => extensions.contextMenu(String(id), x, y),
   translate: () => {
     const url = translateUrl(active.url)
     if (url) active.view.webContents.loadURL(url).catch(() => {})

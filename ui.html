@@ -56,6 +56,12 @@
   #shield:hover { background: #ff8c4a; }
   #install { width: auto; height: 33px; padding: 0 14px; border: 1px solid var(--accent); border-radius: 17px; color: var(--accent); font-weight: 600; white-space: nowrap; }
   #install[hidden] { display: none; }
+  /* muitas extensões: a faixa rola em vez de empurrar os botões para fora */
+  #exts { display: flex; flex: 0 1 auto; gap: 2px; min-width: 0; max-width: 32vw; overflow-x: auto; scrollbar-width: none; }
+  #exts img { width: 18px; height: 18px; object-fit: contain; pointer-events: none; }
+  #exts button { font-weight: 600; }
+  @media (max-width: 760px) { #exts { max-width: 74px; } }
+  @media (max-width: 620px) { #exts { display: none; } } /* janela muito estreita: as extensões ficam no menu */
   #shield.off { background: none; border: 1px solid var(--line); color: var(--muted); }
   #shield svg { width: 17px; height: 17px; }
 </style>
@@ -72,6 +78,7 @@
     <input id="url" aria-label="Endereço ou busca" placeholder="Pesquise ou digite um endereço" spellcheck="false">
   </label>
   <button type="button" data-do="install" id="install" title="Instalar esta extensão" hidden>Adicionar ao Guará</button>
+  <div id="exts" role="toolbar" aria-label="Extensões"></div>
   <button type="button" data-do="shield" id="shield"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.500 7-10V6z"/></svg><span id="count">0</span></button>
   <button type="button" data-do="translate" id="translate" title="Traduzir para português (usa o Google Tradutor)" aria-label="Traduzir página" disabled><svg viewBox="0 0 24 24"><path d="M4 5h9M8.500 3v2M11 5c-1 4-4 7-7 8.500M6 8c1.500 2.500 3.500 4 6 5M12 21l4.500-10L21 21M13.500 18h6"/></svg></button>
   <button type="button" data-do="menu" title="Proteções e mais" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
@@ -182,10 +189,30 @@
     if (!first) for (const div of fresh) animate(div, [{ opacity: 0, transform: 'translateY(12px) scale(.85)' }, { opacity: 1, transform: 'none' }])
   }
 
+  let lastExts = ''
+  function renderExtensions(list) {
+    const key = JSON.stringify(list)
+    if (key === lastExts) return
+    lastExts = key
+    $('exts').replaceChildren(...list.map((x) => {
+      const b = button(x.name, () => guara.do('extension', x.id))
+      b.type = 'button'
+      if (x.icon) {
+        const img = document.createElement('img')
+        img.src = x.icon
+        img.alt = ''
+        b.append(img)
+      } else b.textContent = [...x.name][0].toUpperCase() // nome vem da extensão: nunca como HTML
+      b.oncontextmenu = (e) => { e.preventDefault(); guara.do('extensionMenu', { id: x.id, x: e.clientX, y: e.clientY }) }
+      return b
+    }))
+  }
+
   let lastCount = 0
   guara.on('focus-address', () => { $('url').focus(); $('url').select() })
   guara.on('state', (s) => {
     renderTabs(s)
+    renderExtensions(s.extensions)
     if (s.blocked > lastCount) animate($('shield'), [{ transform: 'none' }, { transform: 'scale(1.09)' }, { transform: 'none' }], 240)
     lastCount = s.blocked
 

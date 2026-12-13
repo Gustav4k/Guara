@@ -12,6 +12,9 @@ const STORE = 'https://chromewebstore.google.com/category/extensions'
 // testing: nos testes a pasta vem de GUARA_PICK, sem abrir o seletor
 function createExtensions({ ses, getWin, getPopups, openTab, top, testing, changed, settings }) {
   let popup = null
+  let openId = null
+  let closed = { id: null, at: 0 }
+  const icons = new Map() // id -> data: do ícone
   let installing = false
   const folder = path.join(app.getPath('userData'), 'Extensions')
 
@@ -88,6 +91,7 @@ function createExtensions({ ses, getWin, getPopups, openTab, top, testing, chang
     if (!popup) return
     const view = popup
     popup = null
+    closed = { id: openId, at: Date.now() }
     getWin()?.contentView.removeChildView(view)
     if (view.webContents && !view.webContents.isDestroyed()) view.webContents.close()
   }
@@ -95,6 +99,7 @@ function createExtensions({ ses, getWin, getPopups, openTab, top, testing, chang
   // a janelinha da extensão abre no canto, como no Chrome, e fecha ao clicar fora
   function openPopup(ext, file) {
     closePopup()
+    openId = ext.id
     const win = getWin()
     const view = new WebContentsView({ webPreferences: { session: ses, enablePreferredSizeMode: true } })
     popup = view
@@ -135,8 +140,58 @@ function createExtensions({ ses, getWin, getPopups, openTab, top, testing, chang
     ses.extensions.removeExtension(ext.id)
   }
 
+  const popupOf = (ext) => (ext.manifest.action ?? ext.manifest.browser_action)?.default_popup
+  const optionsOf = (ext) => ext.manifest.options_ui?.page ?? ext.manifest.options_page
+  const openOptions = (ext) => openTab(ext.url + optionsOf(ext).replace(/^\//, ''))
+  const actionsOf = (ext) => [
+    { label: 'Abrir', icon: 'puzzle', enabled: !!popupOf(ext), click: () => openPopup(ext, popupOf(ext)) },
+    { label: 'Opções', icon: 'gear', enabled: !!optionsOf(ext), click: () => openOptions(ext) },
+    { label: 'Remover…', icon: 'trash', click: () => remove(ext) }
+  ]
+
+  function iconOf(ext) {
+    if (icons.has(ext.id)) return icons.get(ext.id)
+    const set = (ext.manifest.action ?? ext.manifest.browser_action)?.default_icon ?? ext.manifest.icons ?? {}
+    const sizes = typeof set === 'string' ? [set] : Object.keys(set).sort((x, y) => x - y)
+    const file = typeof set === 'string' ? set : set[sizes.find((n) => n >= 32) ?? sizes.at(-1)]
+    let data = null
+    try {
+      const full = path.join(ext.path, String(file))
+      if (file && full.startsWith(path.resolve(ext.path) + path.sep)) { // nunca fora da pasta da extensão
+        const type = { '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' }[path.extname(full).toLowerCase()] ?? 'image/png'
+        data = 'data:' + type + ';base64,' + fs.readFileSync(full).toString('base64')
+      }
+    } catch {} // sem ícone, a barra mostra a primeira letra
+    icons.set(ext.id, data)
+    return data
+  }
+
+  // o que a barra desenha ao lado do escudo
+  const list = () => ses.extensions.getAllExtensions().map((ext) => ({ id: ext.id, name: ext.name, icon: iconOf(ext) }))
+  for (const event of ['extension-loaded', 'extension-unloaded']) {
+    ses.extensions.on(event, (_e, ext) => {
+      icons.delete(ext.id)
+      setImmediate(changed) // o aviso chega antes de a lista mudar
+    })
+  }
+
+  function activate(id) {
+    const ext = ses.extensions.getExtension(id)
+    if (!ext) return
+    // clicar no ícone com a janelinha aberta a fecha (o foco já saiu dela antes do clique chegar)
+    if (closed.id === id && Date.now() - closed.at < 300) return
+    if (popup && openId === id) return closePopup()
+    if (popupOf(ext)) openPopup(ext, popupOf(ext))
+    else if (optionsOf(ext)) openOptions(ext)
+  }
+
+  function contextMenu(id, x, y) {
+    const ext = ses.extensions.getExtension(id)
+    if (ext) getPopups().menu([{ type: 'note', label: ext.name }, ...actionsOf(ext)], { x, y })
+  }
+
   function menuItem() {
-    const list = ses.extensions.getAllExtensions()
+    const all = ses.extensions.getAllExtensions()
     return {
       label: 'Extensões',
       icon: 'puzzle',
@@ -144,26 +199,14 @@ function createExtensions({ ses, getWin, getPopups, openTab, top, testing, chang
         { label: 'Abrir a Chrome Web Store', icon: 'plus', click: () => openTab(STORE) },
         { label: 'Adicionar de uma pasta…', icon: 'save', click: addFolder },
         { type: 'separator' },
-        ...(list.length
-          ? list.map((ext) => {
-              const popupFile = (ext.manifest.action ?? ext.manifest.browser_action)?.default_popup
-              const optionsFile = ext.manifest.options_ui?.page ?? ext.manifest.options_page
-              return {
-                label: ext.name,
-                icon: 'puzzle',
-                submenu: [
-                  { label: 'Abrir', icon: 'puzzle', enabled: !!popupFile, click: () => openPopup(ext, popupFile) },
-                  { label: 'Opções', icon: 'gear', enabled: !!optionsFile, click: () => openTab(ext.url + optionsFile.replace(/^\//, '')) },
-                  { label: 'Remover…', icon: 'trash', click: () => remove(ext) }
-                ]
-              }
-            })
+        ...(all.length
+          ? all.map((ext) => ({ label: ext.name, icon: 'puzzle', submenu: actionsOf(ext) }))
           : [{ type: 'note', label: 'Nenhuma extensão instalada.' }])
       ]
     }
   }
 
-  return { ready, menuItem, closePopup, install, get installing() { return installing } }
+  return { ready, menuItem, closePopup, install, list, activate, contextMenu, get installing() { return installing } }
 }
 
 module.exports = { createExtensions }
