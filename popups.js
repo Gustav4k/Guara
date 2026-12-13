@@ -13,9 +13,10 @@ function createPopups(getWin, barHeight) {
   let mode = null // 'menu' | 'dialog' | 'find'
   let handlers = [] // id -> função do item
   let answer = null // resolve do aviso aberto
-  let cancelId = 0
+  let onCancel = null
   let findTarget = null
   let lastText = ''
+  let hideTimer = null
 
   const layout = () => {
     const win = getWin()
@@ -30,6 +31,7 @@ function createPopups(getWin, barHeight) {
     await ready
     const win = getWin()
     if (!win) return
+    clearTimeout(hideTimer)
     mode = nextMode
     win.contentView.addChildView(view) // readicionar traz para a frente
     layout()
@@ -47,12 +49,14 @@ function createPopups(getWin, barHeight) {
     findTarget = null
     mode = null
     handlers = []
-    view.setVisible(false)
+    // some só depois da animação de saída
     wc.send('show', { mode: null })
+    clearTimeout(hideTimer)
+    hideTimer = setTimeout(() => view.setVisible(false), 140)
     if (answer) {
       const resolve = answer
       answer = null
-      resolve(cancelId)
+      resolve(onCancel)
     }
   }
 
@@ -71,13 +75,17 @@ function createPopups(getWin, barHeight) {
     return show('menu', { items: serialize(items), x, y, right })
   }
 
-  // devolve o índice do botão escolhido; fechar de qualquer jeito vale como cancelar
-  async function confirm({ message, detail = '', buttons, cancel = 0, primary = buttons.length - 1 }) {
-    await show('dialog', { message, detail, buttons, cancel, primary })
-    if (!mode) return cancel
-    cancelId = cancel
+  // abre um aviso e devolve a resposta; fechar de qualquer jeito vale como cancelValue
+  async function ask(kind, data, cancelValue) {
+    await show(kind, data)
+    if (!mode) return cancelValue
+    onCancel = cancelValue
     return new Promise((resolve) => { answer = resolve })
   }
+
+  // devolve o índice do botão escolhido
+  const confirm = ({ message, detail = '', buttons, cancel = 0, primary = buttons.length - 1 }) =>
+    ask('dialog', { message, detail, buttons, cancel, primary }, cancel)
 
   const onFound = (_e, result) => wc.send('found', { current: result.activeMatchOrdinal, total: result.matches })
 
@@ -97,12 +105,12 @@ function createPopups(getWin, barHeight) {
     const value = fn()
     if (keepOpen && typeof value === 'string') wc.send('zoom', value)
   })
-  ipcMain.on('popup-answer', (e, index) => {
-    if (!fromPopup(e) || mode !== 'dialog' || !answer) return
+  ipcMain.on('popup-answer', (e, value) => {
+    if (!fromPopup(e) || (mode !== 'dialog' && mode !== 'clear') || !answer) return
     const resolve = answer
     answer = null
     close()
-    resolve(index)
+    resolve(value)
   })
   ipcMain.on('popup-find', (e, text, forward) => {
     if (!fromPopup(e) || !findTarget || findTarget.isDestroyed()) return
@@ -115,7 +123,10 @@ function createPopups(getWin, barHeight) {
     lastText = text
   })
 
-  return { menu, confirm, find, close, layout, get mode() { return mode } }
+  // uma guia que entra não pode cobrir o menu aberto ou ainda fechando
+  const raise = () => { if (view.getVisible()) getWin()?.contentView.addChildView(view) }
+
+  return { menu, ask, confirm, find, close, layout, raise, get mode() { return mode } }
 }
 
 module.exports = { createPopups }

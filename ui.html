@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="pt-BR">
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline'; img-src 'self' file: data:">
 <style>
   :root { --bg: #19130f; --surface: #221b17; --raised: #3a312d; --line: #3b312b; --text: #f6eee6; --muted: #a2978e; --accent: #ff7a2f; }
   * { box-sizing: border-box; margin: 0; }
@@ -20,27 +20,38 @@
   .tab { display: flex; align-items: center; flex: 0 1 240px; min-width: 0; height: 40px; border-radius: 9px; overflow: hidden; container-type: inline-size; }
   .tab.on { background: var(--raised); flex-shrink: 0; flex-basis: clamp(80px, 30%, 240px); }
   .tab:not(.on):hover { background: #ffffff0d; }
-  .tab button:first-child { flex: 1; width: auto; min-width: 0; display: block; text-align: left; padding: 0 6px 0 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .tab button:first-child { flex: 1; width: auto; min-width: 0; display: flex; justify-content: flex-start; gap: 8px; padding: 0 6px 0 12px; overflow: hidden; white-space: nowrap; }
+  .tab img { width: 16px; height: 16px; flex: none; object-fit: contain; pointer-events: none; }
+  .tab img[hidden] { display: none; }
+  .tab button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .tab button:first-child:hover { background: none; }
   .tab button + button { width: 26px; height: 26px; margin-right: 8px; }
   .tab svg { width: 15px; height: 15px; }
+  button, .tab, .address { transition: background-color .18s, border-color .18s, color .18s, opacity .18s; }
+  button:active:enabled { scale: .92; }
+  button { transition-property: background-color, border-color, color, opacity, scale; }
+  .tab.leaving { position: fixed; margin: 0; pointer-events: none; opacity: 0; }
+  body > header, body > form { animation: enter .25s ease-out; }
+  @keyframes enter { from { opacity: 0; transform: translateY(-6px); } }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
   .tab.pinned, .tab.pinned.on { flex: 0 0 40px; background: #ffffff0d; }
   .tab.pinned.on { background: var(--raised); }
-  .tab.pinned button:first-child { padding: 0; text-align: center; font-weight: 600; visibility: visible; }
+  .tab.pinned button:first-child { padding: 0; gap: 0; justify-content: center; font-weight: 600; }
   .tab.private { background: #2c2140; }
   .tab.private.on { background: #4a3670; }
   /* guia estreita demais: some o ×, para nada ficar por cima (fecha com Ctrl+W ou botão do meio) */
   @container (max-width: 76px) { .tab:not(.on) button + button { display: none; } }
-  @container (max-width: 40px) { .tab:not(.on):not(.pinned) button:first-child { visibility: hidden; } }
+  @container (max-width: 40px) { .tab:not(.on):not(.pinned) button span { display: none; } .tab:not(.on):not(.pinned) button:first-child { padding: 0; justify-content: center; } }
 
   form { display: flex; align-items: center; gap: 5px; height: 58px; padding: 0 15px; background: var(--surface); border-bottom: 1px solid var(--line); }
-  .address { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; height: 40px; margin: 0 12px 0 10px; padding: 0 14px; border: 1px solid var(--line); border-radius: 10px; background: #1d1713; color: var(--muted); }
+  .address { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; height: 40px; margin: 0 12px 0 10px; padding: 0 16px; border: 1px solid var(--line); border-radius: 20px; background: #1d1713; color: var(--muted); }
   .address:focus-within { border-color: var(--accent); }
   .address svg { width: 19px; height: 19px; flex: none; }
   .address.insecure > span { color: #ffc247; }
   .address > span { display: flex; }
   input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--text); font: 14px "Segoe UI", sans-serif; }
   input::placeholder { color: var(--muted); }
+  input:focus-visible { outline: none; } /* o destaque é a borda arredondada de fora */
   #shield { width: auto; min-width: 68px; height: 33px; gap: 7px; padding: 0 14px; border-radius: 17px; background: var(--accent); color: #fff; font-weight: 600; font-size: 14px; }
   #shield:hover { background: #ff8c4a; }
   #shield.off { background: none; border: 1px solid var(--line); color: var(--muted); }
@@ -87,23 +98,92 @@
   $('url').onfocus = () => $('url').select()
   $('url').onkeydown = (e) => { if (e.key === 'Escape') { $('url').value = shown || ''; $('url').blur() } }
 
-  guara.on('focus-address', () => { $('url').focus(); $('url').select() })
-  guara.on('state', (s) => {
-    const tabs = s.tabs.map((t) => {
-      const div = document.createElement('div')
+  const calm = matchMedia('(prefers-reduced-motion: reduce)')
+  const animate = (node, frames, duration = 200) => node.animate(frames, { duration: calm.matches ? 0 : duration, easing: 'cubic-bezier(.2, .8, .2, 1)', fill: 'backwards' })
+  const nodes = new Map() // id -> guia na tela (mantida entre estados, para poder animar)
+  const add = button('Nova guia (Ctrl+T). Botão direito: guia privada', () => guara.do('new'), ICONS.add)
+  add.oncontextmenu = (e) => { e.preventDefault(); guara.do('newPrivate') }
+
+  function makeTab(t) {
+    const div = document.createElement('div')
+    div.dataset.kind = String(t.pinned) + t.private
+    const title = button('', () => guara.do('select', t.id))
+    const img = document.createElement('img')
+    img.alt = ''
+    img.hidden = true
+    img.onerror = () => { img.hidden = true }
+    title.append(img, document.createElement('span'))
+    div.append(title)
+    if (!t.pinned) div.append(button('Fechar guia (Ctrl+W)', () => guara.do('close', t.id), ICONS.close))
+    div.oncontextmenu = (e) => { e.preventDefault(); guara.do('tabMenu', { id: t.id, x: e.clientX, y: e.clientY }) }
+    div.onauxclick = (e) => { if (e.button === 1) guara.do('close', t.id) }
+    return div
+  }
+
+  // a que sai fica flutuando onde estava enquanto as outras já ocupam o lugar
+  function leave(div, rect) {
+    div.classList.add('leaving')
+    Object.assign(div.style, { left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px', height: rect.height + 'px' })
+    animate(div, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(14px) scale(.8)' }], 100)
+    setTimeout(() => div.remove(), 120) // por tempo: com a janela minimizada a animação não avança
+  }
+
+  function renderTabs(s) {
+    const row = $('tabs')
+    const first = !nodes.size
+    const place = (n) => n.getBoundingClientRect()
+    const before = new Map([...nodes.values(), add].filter((n) => n.isConnected).map((n) => [n, place(n)]))
+
+    const gone = []
+    for (const [id, div] of nodes) {
+      const t = s.tabs.find((x) => x.id === id)
+      if (t && div.dataset.kind === String(t.pinned) + t.private) continue
+      nodes.delete(id)
+      gone.push(div)
+    }
+
+    const fresh = []
+    const order = s.tabs.map((t) => {
+      let div = nodes.get(t.id)
+      if (!div) {
+        div = makeTab(t)
+        nodes.set(t.id, div)
+        fresh.push(div)
+      }
       div.className = 'tab' + (t.id === s.active ? ' on' : '') + (t.pinned ? ' pinned' : '') + (t.private ? ' private' : '')
-      const title = button(t.title, () => guara.do('select', t.id))
+      const title = div.firstChild
       // título vem do site: nunca como HTML
-      title.textContent = t.pinned ? [...t.title][0].toUpperCase() : (t.private ? 'Privada · ' : '') + t.title
-      div.oncontextmenu = (e) => { e.preventDefault(); guara.do('tabMenu', { id: t.id, x: e.clientX, y: e.clientY }) }
-      div.append(title)
-      if (!t.pinned) div.append(button('Fechar ' + t.title, () => guara.do('close', t.id), ICONS.close))
-      div.onauxclick = (e) => { if (e.button === 1) guara.do('close', t.id) }
+      const [img, label] = title.children
+      if (t.icon && img.getAttribute('src') !== t.icon) { img.src = t.icon; img.hidden = false }
+      if (!t.icon) { img.removeAttribute('src'); img.hidden = true }
+      // fixada mostra só o logo; sem logo, a primeira letra
+      const text = t.pinned ? (t.icon ? '' : [...t.title][0].toUpperCase()) : (t.private ? 'Privada · ' : '') + t.title
+      if (label.textContent !== text) label.textContent = text
+      title.title = t.title
+      title.setAttribute('aria-label', t.title)
       return div
     })
-    const add = button('Nova guia (Ctrl+T). Botão direito: guia privada', () => guara.do('new'), ICONS.add)
-    add.oncontextmenu = (e) => { e.preventDefault(); guara.do('newPrivate') }
-    $('tabs').replaceChildren(...tabs, add)
+
+    for (const div of gone) div.remove()
+    order.forEach((div, i) => { if (row.children[i] !== div) row.insertBefore(div, row.children[i] ?? null) })
+    if (row.lastChild !== add) row.append(add)
+    for (const div of gone) { row.append(div); leave(div, before.get(div)) }
+
+    // cada guia parte de onde estava e desliza até o lugar novo
+    for (const [node, old] of before) {
+      if (gone.includes(node)) continue
+      const dx = old.left - place(node).left
+      if (Math.abs(dx) > 0.5) animate(node, [{ transform: `translateX(${dx}px)` }, { transform: 'none' }])
+    }
+    if (!first) for (const div of fresh) animate(div, [{ opacity: 0, transform: 'translateY(12px) scale(.85)' }, { opacity: 1, transform: 'none' }])
+  }
+
+  let lastCount = 0
+  guara.on('focus-address', () => { $('url').focus(); $('url').select() })
+  guara.on('state', (s) => {
+    renderTabs(s)
+    if (s.blocked > lastCount) animate($('shield'), [{ transform: 'none' }, { transform: 'scale(1.09)' }, { transform: 'none' }], 240)
+    lastCount = s.blocked
 
     // não apaga o que a pessoa está digitando
     const key = s.active + s.url

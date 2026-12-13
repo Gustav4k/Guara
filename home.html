@@ -20,6 +20,12 @@
   form svg { position: absolute; left: 19px; top: 16px; color: #a2978e; }
   ul { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; list-style: none; padding: 0; margin-top: 17px; }
   li { display: flex; align-items: center; justify-content: center; gap: 11px; flex: 1 0 auto; height: 44px; padding: 0 14px; border: 1px solid #443a34; border-radius: 8px; background: #221a15; }
+  img, h1, form, ul { animation: rise .35s cubic-bezier(.2, .8, .2, 1) both; }
+  h1 { animation-delay: .04s; }
+  form { animation-delay: .08s; }
+  ul { animation-delay: .12s; }
+  @keyframes rise { from { opacity: 0; transform: translateY(12px); } }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
 </style>
 <img src="assets/logo.png" alt="">
 <h1>guará</h1>

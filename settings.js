@@ -15,7 +15,8 @@ const DEFAULTS = {
   blockWebgl: true,
   englishSites: true,
   noDiskCache: true,
-  clearOnExit: false, // desligado de fábrica: apaga logins sem volta
+  clearOnExit: false, // antigo; hoje vale a lista abaixo
+  exitClear: [], // o que apagar ao sair; vazio de fábrica: apagar não tem volta
   memorySaver: true,
   history: true, // histórico de navegação, só neste PC
   discardMinutes: 30,

@@ -1,4 +1,4 @@
-const { app, BaseWindow, WebContentsView, Menu, ipcMain, session, dialog, clipboard, net, shell } = require('electron')
+const { app, BaseWindow, WebContentsView, Menu, ipcMain, session, dialog, clipboard, net, shell, systemPreferences } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
@@ -25,6 +25,11 @@ const DDG_CSS = fs.readFileSync(path.join(__dirname, 'ddg.css'), 'utf8')
 const DDG_THEME = { ae: 'd', 7: '19130f', 8: 'd8cec6', 9: 'ff9a5c', aa: 'd9a3c7', x: 'a2978e', j: '221b17' }
 
 const settings = load(app.getPath('userData'))
+if (settings.clearOnExit) {
+  settings.exitClear = ['history', 'cookies', 'cache']
+  settings.clearOnExit = false
+  settings.save()
+}
 const userFile = (name) => path.join(app.getPath('userData'), name)
 
 // Cookies de terceiros bloqueados pelo próprio Chromium (vale para header e document.cookie)
@@ -38,6 +43,7 @@ let history = [] // {url, title}, mais recente primeiro; nada de guia privada
 let favorites = []
 const downloads = []
 let saveTimer = null
+let icons = {} // site -> logo das guias fixadas, para aparecer antes de carregar
 let tabs = []
 let active = null
 let fullscreen = false
@@ -68,7 +74,7 @@ function send() {
   const wc = t?.view?.webContents
   const url = t?.url ?? ''
   ui.webContents.send('state', {
-    tabs: tabs.map((x) => ({ id: x.id, title: titleOf(x), pinned: x.pinned, private: x.private })),
+    tabs: tabs.map((x) => ({ id: x.id, title: titleOf(x), pinned: x.pinned, private: x.private, icon: x.url.startsWith(HOME) ? 'assets/logo.png' : x.icon })),
     active: t?.id,
     url: url.startsWith(HOME) ? '' : url,
     loading: wc?.isLoading() ?? false,
@@ -90,34 +96,90 @@ const saveSoon = () => { saveTimer ??= setTimeout(saveLists, 2000) }
 
 function remember(url, title) {
   if (!settings.history || !/^https?:/.test(url)) return
-  history = [{ url, title: title || url }, ...history.filter((h) => h.url !== url)].slice(0, 500)
+  history = [{ url, title: title || url, t: Date.now() }, ...history.filter((h) => h.url !== url)].slice(0, 500)
   saveSoon()
 }
 
 function savePinned() {
-  settings.pinned = tabs.filter((t) => t.pinned && /^https?:/.test(t.url)).map((t) => t.url)
+  const pinned = tabs.filter((t) => t.pinned && /^https?:/.test(t.url))
+  settings.pinned = pinned.map((t) => t.url)
   settings.save()
+  icons = Object.fromEntries(pinned.filter((t) => t.icon).map((t) => [hostOf(t.url), t.icon]))
+  fs.writeFileSync(userFile('icones.json'), JSON.stringify(icons))
+}
+
+// o logo é baixado pela sessão da própria guia (mesmo proxy e bloqueios) e vai para a barra como data:
+async function loadIcon(t, url) {
+  try {
+    let data = url?.startsWith('data:image/') ? url : null
+    if (!data) {
+      if (!/^https?:/.test(url)) return
+      const res = await (t.private ? privateSes : ses).fetch(url)
+      const type = (res.headers.get('content-type') || '').split(';')[0]
+      if (!res.ok || !type.startsWith('image/')) return
+      data = 'data:' + type + ';base64,' + Buffer.from(await res.arrayBuffer()).toString('base64')
+    }
+    if (data.length > 300000 || !tabs.includes(t)) return
+    t.icon = data
+    if (t.pinned) savePinned()
+    send()
+  } catch {} // sem logo, a guia fica só com o título
+}
+
+const SLIDE_MS = 200
+let settleTimer = null
+
+function pageBounds() {
+  const { width, height } = win.getContentBounds()
+  const top = fullscreen ? 0 : BAR
+  return { x: 0, y: top, width, height: height - top }
 }
 
 function layout() {
-  const { width, height } = win.getContentBounds()
-  ui.setBounds({ x: 0, y: 0, width, height: BAR })
-  const top = fullscreen ? 0 : BAR
-  active?.view?.setBounds({ x: 0, y: top, width, height: height - top })
+  ui.setBounds({ x: 0, y: 0, width: win.getContentBounds().width, height: BAR })
+  active?.view?.setBounds(pageBounds())
   popups?.layout()
+}
+
+// move a camada da página sem redimensionar (não refaz o layout do site); respeita "reduzir movimento" do Windows
+function slide(view, from, to) {
+  if (systemPreferences.getAnimationSettings().prefersReducedMotion) return view.setBounds(to)
+  view.setBounds(from)
+  view.setBounds(to, { animate: { duration: SLIDE_MS, easing: 'ease-out' } })
+}
+
+// depois da animação só a guia ativa fica visível
+function settle() {
+  clearTimeout(settleTimer)
+  settleTimer = setTimeout(() => {
+    if (win) for (const x of tabs) x.view?.setVisible(x === active)
+  }, SLIDE_MS + 20)
 }
 
 function select(t) {
   if (!t) return
-  if (t !== active) popups?.close()
+  const previous = active
+  const changed = t !== previous
+  if (changed) popups?.close()
   if (!t.view) wake(t)
   // trocar ou fechar a guia em tela cheia não pode deixar a barra escondida
   if (fullscreen && t !== active) { fullscreen = false; win.setFullScreen(false) }
   if (active) active.seen = Date.now()
   active = t
-  for (const x of tabs) x.view?.setVisible(x === t)
   showHome(t.view.webContents)
   layout()
+  if (changed) {
+    win.contentView.addChildView(t.view) // a que entra passa por cima
+    popups?.raise()
+    t.view.setVisible(true)
+    const to = pageBounds()
+    // guia recém-criada sobe; as outras entram pelo lado em que estão na barra
+    const fresh = t.fresh
+    t.fresh = false
+    const side = tabs.indexOf(previous) > tabs.indexOf(t) ? -1 : 1
+    if (previous) slide(t.view, fresh ? { ...to, y: to.y + 40 } : { ...to, x: side * 60 }, to)
+    settle()
+  }
   send()
 }
 
@@ -139,6 +201,7 @@ function createView(t) {
   wc.on('did-start-navigation', (e) => {
     if (!e.isMainFrame) return
     if (!e.isSameDocument) t.blocked = 0
+    if (hostOf(e.url) !== hostOf(t.url)) t.icon = null
     t.url = e.url
     send()
   })
@@ -149,6 +212,7 @@ function createView(t) {
   })
   wc.on('did-navigate-in-page', (_e, u, isMain) => { if (isMain) navigated(u) })
   wc.on('dom-ready', () => hideElements(wc))
+  wc.on('page-favicon-updated', (_e, urls) => loadIcon(t, urls[0]))
   wc.on('did-finish-load', () => showHome(wc))
   wc.on('did-fail-load', (_e, code, _desc, u, isMain) => {
     const http = upgraded.get(u)
@@ -195,6 +259,7 @@ function addTab(url, opts = {}) {
 
 function newTab(url = HOME, opts = {}) {
   const t = addTab(url, opts)
+  t.fresh = true
   createView(t).loadURL(url).catch(() => {})
   select(t)
   if (url === HOME) focusAddress()
@@ -234,15 +299,28 @@ function closeTab(t = active) {
   const i = tabs.indexOf(t)
   if (i < 0 || !win) return
   tabs.splice(i, 1)
-  if (t.view) {
-    win.contentView.removeChildView(t.view)
-    t.view.webContents?.close()
+  const { view } = t
+  const leaving = view && t === active && tabs.length > 0 && !systemPreferences.getAnimationSettings().prefersReducedMotion
+  const drop = () => {
+    if (!view || !win) return
+    win.contentView.removeChildView(view)
+    view.webContents?.close()
   }
+  if (!leaving) drop()
   if (t.private && !tabs.some((x) => x.private)) wipe(privateSes) // fim da sessão privada
   if (t.pinned) savePinned()
   if (!tabs.length) return win.close()
   if (t === active) select(tabs[Math.min(i, tabs.length - 1)])
   else send()
+  if (leaving) {
+    // a que fecha desce por cima da próxima e só então é destruída
+    const from = pageBounds()
+    win.contentView.addChildView(view)
+    popups?.raise()
+    view.setVisible(true)
+    slide(view, from, { ...from, y: from.y + from.height })
+    setTimeout(drop, SLIDE_MS + 20)
+  }
 }
 
 function togglePin(t) {
@@ -266,21 +344,79 @@ async function wipe(s) {
   themeSearch(s)
 }
 
-async function clearData() {
-  const response = await popups.confirm({
-    message: 'Apagar cookies, cache, histórico e dados de sites?',
-    detail: 'Você será desconectado dos sites. Os favoritos ficam.',
-    buttons: ['Cancelar', 'Apagar']
-  })
-  if (response !== 1) return
-  await wipe(ses)
-  history = []
-  saveLists()
-  for (const t of tabs) {
-    t.view?.webContents.navigationHistory.clear()
-    t.saved = null
+const RANGES = [
+  ['15m', 'Últimos 15 minutos', 15 * 60e3], ['1h', 'Última hora', 3600e3], ['24h', 'Últimas 24 horas', 86400e3],
+  ['7d', 'Últimos 7 dias', 7 * 86400e3], ['4w', 'Últimas 4 semanas', 28 * 86400e3], ['all', 'Todo o período', 0]
+]
+const sinceOf = (range) => { const ms = RANGES.find((r) => r[0] === range)?.[2]; return ms ? Date.now() - ms : 0 }
+const originsSince = (since) => [...new Set(history.filter((h) => (h.t ?? 0) >= since).map((h) => new URL(h.url).origin))]
+const count = (n, one, many) => (n === 0 ? 'Nenhum' : n + ' ' + (n === 1 ? one : many))
+
+// O Electron não apaga cookies por horário: num período, apagam-se os dados dos sites visitados nele
+async function clearTypes(types, range) {
+  const since = sinceOf(range)
+  if (types.includes('cookies')) {
+    if (!since) {
+      await ses.clearStorageData()
+      await ses.clearAuthCache()
+    } else for (const origin of originsSince(since)) await ses.clearStorageData({ origin })
+    themeSearch(ses)
   }
-  send()
+  if (types.includes('cache')) await ses.clearCache()
+  if (types.includes('history')) {
+    history = history.filter((h) => (h.t ?? 0) < since)
+    if (!since) {
+      for (const t of tabs) {
+        t.view?.webContents.navigationHistory.clear()
+        t.saved = null
+      }
+    }
+  }
+  if (types.includes('downloads')) {
+    for (let i = downloads.length - 1; i >= 0; i--) if (downloads[i].getStartTime() * 1000 >= since) downloads.splice(i, 1)
+  }
+  if (types.includes('site')) {
+    allowed.clear()
+    fs.writeFileSync(userFile('allow.json'), '[]')
+    settings.scriptsOff = []
+    settings.hidden = {}
+    settings.save()
+  }
+  saveLists()
+  if (win) send()
+}
+
+async function clearData(tab = 'now') {
+  const cookies = await ses.cookies.get({})
+  const cacheSize = await ses.getCacheSize()
+  const sites = new Set(cookies.map((c) => getDomain('https://' + c.domain.replace(/^\./, '')) ?? c.domain))
+  const siteRules = new Set([...allowed, ...settings.scriptsOff, ...Object.keys(settings.hidden)]).size
+  const ranges = RANGES.map(([id, label]) => {
+    const since = sinceOf(id)
+    const periodCookies = !since ? 'De ' + count(sites.size, 'site', 'sites')
+      : settings.history ? count(originsSince(since).length, 'site visitado', 'sites visitados') + ' no período'
+      : 'Ligue o histórico para apagar por período'
+    return {
+      id,
+      label,
+      blocked: since && !settings.history ? ['cookies'] : [],
+      notes: {
+        history: count(history.filter((h) => (h.t ?? 0) >= since).length, 'item', 'itens'),
+        cookies: periodCookies,
+        cache: (cacheSize / 1048576).toFixed(1).replace('.', ',') + ' MB (apagado inteiro)',
+        downloads: count(downloads.filter((d) => d.getStartTime() * 1000 >= since).length, 'item', 'itens'),
+        site: count(siteRules, 'site com ajustes', 'sites com ajustes') + ' (tudo)'
+      }
+    }
+  })
+  const result = await popups.ask('clear', { tab, ranges, exit: settings.exitClear }, null)
+  if (!result) return
+  const types = result.types.filter((t) => ['history', 'cookies', 'cache', 'downloads', 'site'].includes(t))
+  if (result.tab === 'exit') {
+    settings.exitClear = types
+    return settings.save()
+  }
+  await clearTypes(types, result.range)
 }
 
 async function screenshot() {
@@ -442,7 +578,8 @@ function mainMenu() {
         ? downloads.map((d) => ({ label: d.getFilename() + ' · ' + state[d.getState()], icon: 'download', click: () => shell.showItemInFolder(d.getSavePath()) }))
         : [empty('Nenhum download nesta sessão.')]
     },
-    { label: 'Apagar dados de navegação…', icon: 'trash', click: clearData },
+    { label: 'Apagar dados de navegação…', icon: 'trash', click: () => clearData() },
+    { label: 'Limpar dados ao sair…', icon: 'exit', click: () => clearData('exit') },
     { type: 'separator' },
     { type: 'zoom', value: zoomNow(), minus: () => zoom(-0.5), plus: () => zoom(0.5), full: () => win.setFullScreen(!win.isFullScreen()) },
     { type: 'separator' },
@@ -475,8 +612,7 @@ function mainMenu() {
         check('Somente HTTPS', 'httpsOnly'),
         check('Desativar WebGL', 'blockWebgl', askRestart),
         check('Pedir sites em inglês', 'englishSites', askRestart),
-        check('Sem cache em disco', 'noDiskCache', askRestart),
-        check('Apagar tudo ao fechar', 'clearOnExit')
+        check('Sem cache em disco', 'noDiskCache', askRestart)
       ]
     },
     {
@@ -533,7 +669,7 @@ const actions = {
     active.view.webContents.reload()
     send()
   },
-  clear: clearData,
+  clear: () => clearData(),
   ready: send
 }
 
@@ -725,12 +861,11 @@ else {
   let cleaned = false
   app.on('before-quit', (e) => {
     fs.writeFileSync(userFile('total.json'), JSON.stringify(total))
-    if (settings.clearOnExit) history = []
     saveLists()
-    if (!settings.clearOnExit || cleaned || !ses) return
+    if (!settings.exitClear.length || cleaned || !ses) return
     e.preventDefault() // apaga antes de sair
     cleaned = true
-    wipe(ses).finally(() => app.quit())
+    clearTypes(settings.exitClear, 'all').catch((err) => console.error('limpeza:', err.message)).finally(() => app.quit())
   })
 
   app.whenReady().then(async () => {
@@ -738,6 +873,7 @@ else {
     try { total = Number(JSON.parse(fs.readFileSync(userFile('total.json')))) || 0 } catch {}
     const list = (name) => { try { const v = JSON.parse(fs.readFileSync(userFile(name))); return Array.isArray(v) ? v.filter((x) => /^https?:/.test(x?.url)) : [] } catch { return [] } }
     history = list('historico.json')
+    try { icons = JSON.parse(fs.readFileSync(userFile('icones.json'))) ?? {} } catch {}
     favorites = list('favoritos.json')
     // DNS criptografado; cai para o DNS do sistema se a rede bloquear
     app.configureHostResolver({ secureDnsMode: 'automatic', secureDnsServers: ['https://dns.quad9.net/dns-query'] })
@@ -753,6 +889,11 @@ else {
     win.contentView.addChildView(ui)
     win.setMenuBarVisibility(false)
     win.on('resize', layout)
+    win.on('app-command', (_e, command) => {
+      const nav = active?.view?.webContents.navigationHistory
+      if (command === 'browser-backward' && nav?.canGoBack()) nav.goBack()
+      if (command === 'browser-forward' && nav?.canGoForward()) nav.goForward()
+    })
     win.on('closed', () => { win = null; app.quit() })
     ipcMain.on('ui', (e, name, arg) => {
       if (e.sender === ui.webContents && Object.hasOwn(actions, name)) actions[name](arg)
@@ -762,7 +903,7 @@ else {
     setupMenu()
     await ui.webContents.loadFile(path.join(__dirname, 'ui.html'))
     // fixadas voltam suspensas: só carregam quando abertas
-    for (const url of settings.pinned) if (/^https?:/.test(url)) addTab(url, { pinned: true, title: hostOf(url) })
+    for (const url of settings.pinned) if (/^https?:/.test(url)) addTab(url, { pinned: true, title: hostOf(url), icon: icons[hostOf(url)] })
     newTab(argUrl(process.argv))
     setInterval(discardIdle, Math.min(60e3, settings.discardMinutes * 30e3))
     checkUpdates()

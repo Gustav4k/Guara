@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline'">
 <style>
-  :root { --panel: #221b17; --raised: #3a312d; --line: #443a34; --text: #f6eee6; --muted: #a2978e; --accent: #ff7a2f; }
+  :root { color-scheme: dark; --panel: #221b17; --raised: #3a312d; --line: #443a34; --text: #f6eee6; --muted: #a2978e; --accent: #ff7a2f; }
   * { box-sizing: border-box; margin: 0; }
   html, body { height: 100%; overflow: hidden; background: transparent; color: var(--text); font: 13px "Segoe UI", sans-serif; user-select: none; }
   button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
@@ -39,11 +39,48 @@
   .actions button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
   .actions button:focus-visible { outline-offset: 2px; }
 
+  .clear { width: 460px; padding: 0; display: flex; flex-direction: column; }
+  .clear .tabs { display: flex; border-bottom: 1px solid var(--line); }
+  .clear .tabs button { flex: 1; padding: 16px 8px 13px; font-size: 14px; border-bottom: 3px solid transparent; }
+  .clear .tabs button[aria-selected=true] { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+  .clear .body { padding: 14px 16px 18px; overflow-y: auto; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .chips button { height: 32px; padding: 0 12px; border-radius: 16px; border: 1px solid var(--line); font-size: 12px; }
+  .chips button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .options { background: #1d1713; border-radius: 12px; padding: 4px 0; }
+  .options label { display: flex; align-items: center; gap: 14px; padding: 7px 14px; cursor: pointer; }
+  .options label.disabled { opacity: .45; cursor: default; }
+  .options input { width: 16px; height: 16px; flex: none; accent-color: var(--accent); }
+  .options small { display: block; color: var(--muted); font-size: 12px; }
+  .clear .actions { margin-top: 16px; }
   .find { top: 8px; left: 8px; right: 16px; display: flex; align-items: center; gap: 4px; height: 48px; padding: 0 8px 0 14px; box-shadow: 0 6px 18px #0008; }
+  .find:focus-within { border-color: var(--accent); }
+  .find input:focus-visible { outline: none; }
   .find input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: inherit; font: 14px "Segoe UI", sans-serif; }
   .find input::placeholder { color: var(--muted); }
   .find button { display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; }
   .find button:hover { background: var(--raised); }
+
+  /* só transform e opacidade: a placa de vídeo compõe na taxa do monitor */
+  .item, .zoom button, .actions button, .find button { transition: background-color .12s; }
+  .menu { transform-origin: top right; animation: pop .16s cubic-bezier(.2, .9, .3, 1.15); }
+  .menu.left { transform-origin: top left; }
+  .menu.deeper, .menu.back { animation: none; }
+  .menu.deeper > * { animation: from-right .18s ease-out; }
+  .menu.back > * { animation: from-left .18s ease-out; }
+  .backdrop { animation: fade .18s ease-out; }
+  .dialog { animation: dialog .2s cubic-bezier(.2, .9, .3, 1.2); }
+  .clear { animation: dialog .2s cubic-bezier(.2, .9, .3, 1.2); }
+  .find { animation: drop .18s ease-out; }
+  .closing { pointer-events: none; transition: opacity .12s ease-in, translate .12s ease-in, scale .12s ease-in; opacity: 0; translate: 0 -6px; scale: .97; }
+  .backdrop.closing { translate: none; scale: none; }
+  @keyframes pop { from { opacity: 0; transform: translateY(-8px) scale(.94); } }
+  @keyframes from-right { from { opacity: 0; transform: translateX(22px); } }
+  @keyframes from-left { from { opacity: 0; transform: translateX(-22px); } }
+  @keyframes fade { from { opacity: 0; } }
+  @keyframes dialog { from { opacity: 0; transform: translate(-50%, -46%) scale(.92); } }
+  @keyframes drop { from { opacity: 0; transform: translateY(-14px); } }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
 <body>
 <script>
@@ -101,11 +138,11 @@
   let back = null // volta do submenu
   let zoomOut = null
 
-  function renderMenu(items, place, parents = []) {
-    const menu = el('div', 'card menu')
+  function renderMenu(items, place, parents = [], move = '') {
+    const menu = el('div', 'card menu ' + move + (place.right ? '' : ' left'))
     menu.setAttribute('role', 'menu')
-    const open = (next, stack) => renderMenu(next, place, stack)
-    back = parents.length ? () => open(parents.at(-1).items, parents.slice(0, -1)) : null
+    const open = (next, stack, way = 'deeper') => renderMenu(next, place, stack, way)
+    back = parents.length ? () => open(parents.at(-1).items, parents.slice(0, -1), 'back') : null
     if (back) {
       const b = el('button', 'item')
       const icon = el('span', 'icon')
@@ -175,6 +212,77 @@
     nodes[cancel].focus() // Enter sem querer não apaga nada
   }
 
+  const TYPES = [
+    ['history', 'Histórico de navegação'], ['cookies', 'Cookies e outros dados de sites'], ['cache', 'Imagens e arquivos em cache'],
+    ['downloads', 'Histórico de downloads'], ['site', 'Configurações de site e segurança (escudo)']
+  ]
+
+  function renderClear({ tab, ranges, exit }) {
+    let current = tab
+    let range = '1h'
+    let more = false
+    const now = new Set(['history', 'cookies', 'cache', 'downloads'])
+    const later = new Set(exit)
+    const card = el('div', 'card dialog clear')
+    card.setAttribute('role', 'dialog')
+    card.setAttribute('aria-label', 'Dados de navegação')
+    const draw = () => {
+      const tabsRow = el('div', 'tabs')
+      for (const [id, label] of [['now', 'Excluir dados de navegação'], ['exit', 'Limpar dados ao sair']]) {
+        const b = el('button', '', label)
+        b.setAttribute('aria-selected', String(current === id))
+        b.onclick = () => { current = id; draw() }
+        tabsRow.append(b)
+      }
+      const body = el('div', 'body')
+      const info = ranges.find((r) => r.id === (current === 'now' ? range : 'all'))
+      const chosen = current === 'now' ? now : later
+      if (current === 'now') {
+        const chips = el('div', 'chips')
+        const shown = more || ranges.findIndex((r) => r.id === range) > 2 ? ranges : ranges.slice(0, 3)
+        for (const r of shown) {
+          const b = el('button', '', r.label)
+          b.setAttribute('aria-pressed', String(r.id === range))
+          b.onclick = () => { range = r.id; draw() }
+          chips.append(b)
+        }
+        if (shown.length < ranges.length) {
+          const b = el('button', '', 'Mais ▾')
+          b.onclick = () => { more = true; draw() }
+          chips.append(b)
+        }
+        body.append(chips)
+      }
+      const options = el('div', 'options')
+      for (const [id, label] of TYPES) {
+        const blocked = info.blocked.includes(id)
+        const row = el('label', blocked ? 'disabled' : '')
+        const box = el('input')
+        box.type = 'checkbox'
+        box.dataset.type = id
+        box.disabled = blocked
+        box.checked = !blocked && chosen.has(id)
+        box.onchange = () => (box.checked ? chosen.add(id) : chosen.delete(id))
+        const text = el('span', '', label)
+        text.append(el('small', '', current === 'now' ? info.notes[id] : 'Apagado toda vez que o Guará fechar'))
+        row.append(box, text)
+        options.append(row)
+      }
+      const actions = el('div', 'actions')
+      const cancel = el('button', '', 'Cancelar')
+      cancel.onclick = () => popup.answer(null)
+      const ok = el('button', 'primary', current === 'now' ? 'Excluir deste dispositivo' : 'Salvar')
+      ok.onclick = () => popup.answer({ tab: current, range, types: [...chosen].filter((t) => current === 'exit' || !info.blocked.includes(t)) })
+      actions.append(cancel, ok)
+      body.append(options, actions)
+      card.replaceChildren(tabsRow, body)
+      cancel.focus()
+    }
+    draw()
+    const backdrop = el('div', 'backdrop')
+    document.body.replaceChildren(backdrop, card)
+  }
+
   function renderFind() {
     const bar = el('div', 'card find')
     const input = el('input')
@@ -198,8 +306,14 @@
     back = null
     if (mode === 'menu') renderMenu(data.items, data)
     else if (mode === 'dialog') renderDialog(data)
+    else if (mode === 'clear') renderClear(data)
     else if (mode === 'find') renderFind()
-    else document.body.replaceChildren()
+    else {
+      const leaving = [...document.body.querySelectorAll('.card, .backdrop')]
+      for (const node of leaving) node.classList.add('closing')
+      // remove só o que saiu: um menu novo pode já ter entrado
+      setTimeout(() => leaving.forEach((node) => node.remove()), 130)
+    }
   })
   popup.on('zoom', (value) => { if (zoomOut) zoomOut.textContent = value })
   popup.on('found', ({ current, total }) => {
@@ -213,6 +327,7 @@
   addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (mode === 'dialog') popup.answer(cancel)
+      else if (mode === 'clear') popup.answer(null)
       else if (back) back()
       else popup.close()
       return

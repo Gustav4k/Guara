@@ -6,7 +6,7 @@ Baixe o instalador em [Releases](https://github.com/Gustav4k/Guara/releases/late
 
 ## O que ele faz
 
-Bloqueio de anúncios e banners de cookies, HTTPS, cookies de terceiros bloqueados, guia privada, guias fixadas, ocultar elementos, filtros próprios, suspensão de guias paradas, histórico, favoritos, downloads, busca na página e proxy. O botão de menu liga e desliga cada proteção.
+Bloqueio de anúncios e banners de cookies, HTTPS, cookies de terceiros bloqueados, guia privada, guias fixadas, ocultar elementos, filtros próprios, suspensão de guias paradas, histórico, favoritos, downloads, busca na página, exclusão de dados por período, animações e proxy. O botão de menu liga e desliga cada proteção.
 
 ## Desenvolvimento
 

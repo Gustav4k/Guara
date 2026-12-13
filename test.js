@@ -23,7 +23,7 @@ assert.equal(trimReferrer('lixo', 'https://a.com/'), null)
 
 // configurações: arquivo estragado ou com tipos errados não derruba o navegador
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guara-'))
-assert.equal(settings.load(dir).clearOnExit, false)
+assert.deepEqual(settings.load(dir).exitClear, [])
 fs.writeFileSync(path.join(dir, 'settings.json'), '{"search":"x","pinned":{},"hidden":null,"aggressive":true,"save":1}')
 const s = settings.load(dir)
 assert.deepEqual([s.search, s.pinned, s.hidden, s.aggressive, typeof s.save], ['ddg', [], {}, true, 'function'])
