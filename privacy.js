@@ -1,0 +1,36 @@
+// Regras puras de URL, separadas para poder testar sem abrir o Electron.
+const TRACKING = /^(utm_\w+|fbclid|gclid|dclid|gbraid|wbraid|msclkid|yclid|ttclid|twclid|igshid|mc_eid|_openstat|vero_id|wickedid)$/i
+const SEARCH = 'https://duckduckgo.com/?q='
+
+const isLocal = (host) =>
+  host === 'localhost' || host === '[::1]' || !host.includes('.') ||
+  /\.(local|localhost|test)$/.test(host) ||
+  /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)\d/.test(host)
+
+function cleanUrl(raw) {
+  const url = new URL(raw)
+  const drop = [...url.searchParams.keys()].filter((k) => TRACKING.test(k))
+  if (!drop.length) return raw
+  drop.forEach((k) => url.searchParams.delete(k))
+  return url.href
+}
+
+// null = não precisa subir para HTTPS
+function toHttps(raw) {
+  const url = new URL(raw)
+  if (url.protocol !== 'http:' || isLocal(url.hostname)) return null
+  url.protocol = 'https:'
+  return url.href
+}
+
+// Texto da barra de endereço -> URL ou busca
+function fromInput(text) {
+  const t = text.trim()
+  if (!t) return null
+  if (/^(https?|file):\/\//i.test(t)) return t
+  if (/^(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(t)) return 'http://' + t
+  if (/^[^\s/?#@]+\.[^\s/?#.]{2,}(:\d+)?([/?#]\S*)?$/.test(t)) return 'https://' + t
+  return SEARCH + encodeURIComponent(t)
+}
+
+module.exports = { cleanUrl, toHttps, fromInput }

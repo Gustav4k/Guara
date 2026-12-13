@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline'">
+<style>
+  :root { --bg: #19130f; --surface: #221b17; --raised: #3a312d; --line: #3b312b; --text: #f6eee6; --muted: #a2978e; --accent: #ff7a2f; }
+  * { box-sizing: border-box; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 13px "Segoe UI", sans-serif; overflow: hidden; user-select: none; }
+  button { display: flex; align-items: center; justify-content: center; flex: none; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; border-radius: 8px; height: 36px; width: 36px; }
+  button:hover:enabled { background: #ffffff14; }
+  button:disabled { opacity: .3; cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+
+  /* as guias ficam na barra de título; os 140px são dos botões da janela */
+  header { display: flex; align-items: center; height: 55px; padding: 0 140px 0 17px; -webkit-app-region: drag; }
+  header > img { width: 22px; height: 24px; margin-right: 15px; }
+  #tabs { display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; }
+  #tabs button, .tab { -webkit-app-region: no-drag; }
+  .tab { display: flex; align-items: center; flex: 0 1 240px; min-width: 0; height: 40px; border-radius: 9px; overflow: hidden; container-type: inline-size; }
+  .tab.on { background: var(--raised); flex-shrink: 0; flex-basis: clamp(80px, 30%, 240px); }
+  .tab:not(.on):hover { background: #ffffff0d; }
+  .tab button:first-child { flex: 1; width: auto; min-width: 0; display: block; text-align: left; padding: 0 6px 0 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .tab button:first-child:hover { background: none; }
+  .tab button + button { width: 26px; height: 26px; margin-right: 8px; }
+  .tab svg { width: 15px; height: 15px; }
+  /* guia estreita demais: some o ×, para nada ficar por cima (fecha com Ctrl+W ou botão do meio) */
+  @container (max-width: 76px) { .tab:not(.on) button + button { display: none; } }
+  @container (max-width: 40px) { .tab:not(.on) button:first-child { visibility: hidden; } }
+
+  form { display: flex; align-items: center; gap: 5px; height: 58px; padding: 0 15px; background: var(--surface); border-bottom: 1px solid var(--line); }
+  .address { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; height: 40px; margin: 0 12px 0 10px; padding: 0 14px; border: 1px solid var(--line); border-radius: 10px; background: #1d1713; color: var(--muted); }
+  .address:focus-within { border-color: var(--accent); }
+  .address svg { width: 19px; height: 19px; flex: none; }
+  .address.insecure > span { color: #ffc247; }
+  .address > span { display: flex; }
+  input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--text); font: 14px "Segoe UI", sans-serif; }
+  input::placeholder { color: var(--muted); }
+  #shield { width: auto; min-width: 68px; height: 33px; gap: 7px; padding: 0 14px; border-radius: 17px; background: var(--accent); color: #fff; font-weight: 600; font-size: 14px; }
+  #shield:hover { background: #ff8c4a; }
+  #shield.off { background: none; border: 1px solid var(--line); color: var(--muted); }
+  #shield svg { width: 17px; height: 17px; }
+</style>
+<header>
+  <img src="assets/logo.png" alt="">
+  <nav id="tabs" aria-label="Guias"></nav>
+</header>
+<form id="bar">
+  <button type="button" data-do="back" title="Voltar (Alt+←)" aria-label="Voltar"><svg viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button>
+  <button type="button" data-do="forward" title="Avançar (Alt+→)" aria-label="Avançar"><svg viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+  <button type="button" data-do="reload" id="reload" title="Recarregar (Ctrl+R)" aria-label="Recarregar"></button>
+  <label class="address">
+    <span id="lock"></span>
+    <input id="url" aria-label="Endereço ou busca" placeholder="Pesquise ou digite um endereço" spellcheck="false">
+  </label>
+  <button type="button" data-do="shield" id="shield"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.500 7-10V6z"/></svg><span id="count">0</span></button>
+  <button type="button" data-do="clear" title="Apagar dados de navegação" aria-label="Apagar dados de navegação"><svg viewBox="0 0 24 24"><path d="m20 4-7 7m-3-1 4 4m-4-4c-1 2-3 3-6 3 1 4 4 7 8 8 1-2 2-5 2-7M7 16l2-2m1 5 1.500-3"/></svg></button>
+</form>
+<script>
+  const $ = (id) => document.getElementById(id)
+  const icon = (d) => `<svg viewBox="0 0 24 24"><path d="${d}"/></svg>`
+  const ICONS = {
+    close: icon('m6 6 12 12M18 6 6 18'),
+    add: icon('M12 5v14M5 12h14'),
+    reload: icon('M20 12a8 8 0 1 1-2.5-5.800M19 3v4.500h-4.500'),
+    lock: icon('M6 11h12v9H6zM8.500 11V8a3.500 3.500 0 0 1 7 0v3'),
+    warn: icon('M12 4 2.500 20h19zM12 10v4m0 3v.010')
+  }
+  const button = (label, fn, html) => {
+    const b = document.createElement('button')
+    if (html) b.innerHTML = html
+    b.title = label
+    b.setAttribute('aria-label', label)
+    b.onclick = fn
+    return b
+  }
+  let shown = ''
+
+  document.querySelectorAll('[data-do]').forEach((b) => (b.onclick = () => guara.do(b.dataset.do)))
+  $('bar').onsubmit = (e) => { e.preventDefault(); shown = null; guara.do('go', $('url').value) }
+  $('url').onfocus = () => $('url').select()
+  $('url').onkeydown = (e) => { if (e.key === 'Escape') { $('url').value = shown || ''; $('url').blur() } }
+
+  guara.on('focus-address', () => { $('url').focus(); $('url').select() })
+  guara.on('state', (s) => {
+    const tabs = s.tabs.map((t) => {
+      const div = document.createElement('div')
+      div.className = 'tab' + (t.id === s.active ? ' on' : '')
+      const title = button(t.title, () => guara.do('select', t.id))
+      title.textContent = t.title // título vem do site: nunca como HTML
+      div.append(title, button('Fechar ' + t.title, () => guara.do('close', t.id), ICONS.close))
+      div.onauxclick = (e) => { if (e.button === 1) guara.do('close', t.id) }
+      return div
+    })
+    $('tabs').replaceChildren(...tabs, button('Nova guia (Ctrl+T)', () => guara.do('new'), ICONS.add))
+
+    // não apaga o que a pessoa está digitando
+    const key = s.active + s.url
+    if (key !== shown) { $('url').value = s.url; shown = key }
+    document.querySelector('[data-do=back]').disabled = !s.back
+    document.querySelector('[data-do=forward]').disabled = !s.forward
+    $('reload').innerHTML = s.loading ? ICONS.close : ICONS.reload
+    const insecure = s.url.startsWith('http:')
+    $('lock').innerHTML = insecure ? ICONS.warn : ICONS.lock
+    $('lock').parentElement.classList.toggle('insecure', insecure)
+    $('lock').title = insecure ? 'Conexão não segura (sem HTTPS)' : ''
+
+    const sh = $('shield')
+    $('count').textContent = !s.adblock ? '!' : s.shield ? s.blocked : 'off'
+    sh.classList.toggle('off', !s.shield || !s.adblock)
+    sh.title = !s.adblock
+      ? 'Não foi possível baixar as listas de bloqueio. Reabra com internet.'
+      : (s.shield ? s.blocked + ' bloqueados nesta página. Clique para desligar o escudo neste site.' : 'Escudo desligado neste site. Clique para ligar.')
+    sh.setAttribute('aria-label', sh.title)
+  })
+  guara.do('ready')
+</script>
+</html>

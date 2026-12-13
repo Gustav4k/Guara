@@ -1,0 +1,55 @@
+{
+  "name": "guara",
+  "version": "1.1.0",
+  "description": "Guará: navegador com privacidade e bloqueador de anúncios",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node test.js",
+    "dist": "electron-builder --win --publish never",
+    "release": "npm test && npm run dist && %USERPROFILE%\\Tools\\gh\\bin\\gh.exe release create v%npm_package_version% release/Guara-Setup-%npm_package_version%.exe release/Guara-Setup-%npm_package_version%.exe.blockmap release/latest.yml --repo Gustav4k/Guara --title v%npm_package_version% --generate-notes"
+  },
+  "keywords": [],
+  "author": "Gustav4k",
+  "license": "ISC",
+  "dependencies": {
+    "@ghostery/adblocker-electron": "^2.20.3",
+    "electron-updater": "^6.8.11",
+    "tldts": "^7.6.8"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "productName": "Guará",
+  "build": {
+    "appId": "com.gustav4k.guara",
+    "productName": "Guará",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "privacy.js",
+      "ui.html",
+      "home.html",
+      "assets/**"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "assets/icon.ico",
+      "executableName": "Guara",
+      "artifactName": "Guara-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "Gustav4k",
+      "repo": "Guara"
+    }
+  }
+}
